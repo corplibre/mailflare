@@ -101,6 +101,8 @@ export const emailSubmissionSet: JmapMethodHandler = async (ctx, args) => {
 				mailboxId: identity.mailboxId,
 				attachments,
 				publicOrigin: ctx.origin,
+				// The client still holds the draft; a failed copy would appear under Sent.
+				discardOnFailure: true,
 			});
 			try {
 				await deleteMessageWithObjects(ctx.env, ctx.db, draft.id, draft.rawR2Key);

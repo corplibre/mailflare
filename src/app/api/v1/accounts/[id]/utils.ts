@@ -1,3 +1,4 @@
+import { revokeDeviceKeysOfUser } from "@/lib/rex/provision";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getEnv } from "@/lib/cloudflare";
@@ -81,6 +82,7 @@ export async function PATCH(request: Request, { params }: AdminAccountRouteParam
 			metadata: { ipAddress: request.headers.get("cf-connecting-ip") ?? "unknown" },
 		});
 	}
+	if (!account.isPrimaryAdmin && parsed.data.disabled) await revokeDeviceKeysOfUser(env, id);
 	await db.update(users).set({
 		role: account.isPrimaryAdmin ? "admin" : parsed.data.role,
 		disabled: account.isPrimaryAdmin ? false : parsed.data.disabled,

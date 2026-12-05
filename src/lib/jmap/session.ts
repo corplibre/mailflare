@@ -1,5 +1,6 @@
 import { CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
 import type { JmapContext } from "./types";
+import { vapidCapability } from "@/lib/rex/jmap-push";
 
 /** Origin clients should use for JMAP: the configured APP_URL, else the origin the request arrived on. */
 export function jmapOrigin(env: Pick<CloudflareEnv, "APP_URL">, request: Request): string {
@@ -28,6 +29,7 @@ export function buildSession(ctx: JmapContext, sessionState: string) {
 			},
 			[CAPABILITY_MAIL]: {},
 			[CAPABILITY_SUBMISSION]: {},
+			...vapidCapability(ctx.env),
 		},
 		accounts: {
 			[ctx.accountId]: {

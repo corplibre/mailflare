@@ -1039,6 +1039,18 @@
       "statements": [
         "CREATE TABLE \"backup_restore_state\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"status\" text NOT NULL,\n\t\"safety_backup_key\" text\n);"
       ]
+    },
+    {
+      "name": "0111_rex_provision_jmap_push.sql",
+      "statements": [
+        "CREATE TABLE `jmap_push_subscriptions` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`user_id` text NOT NULL REFERENCES `users`(`id`) ON DELETE cascade,\n\t`api_key_id` text NOT NULL REFERENCES `api_keys`(`id`) ON DELETE cascade,\n\t`device_client_id` text NOT NULL,\n\t`url` text NOT NULL,\n\t`p256dh` text NOT NULL,\n\t`auth` text NOT NULL,\n\t`verification_code` text NOT NULL,\n\t`verified` integer DEFAULT 0 NOT NULL,\n\t`types` text,\n\t`expires_at` integer NOT NULL\n);",
+        "CREATE UNIQUE INDEX `jmap_push_key_device_idx` ON `jmap_push_subscriptions` (`api_key_id`,`device_client_id`);",
+        "CREATE INDEX `jmap_push_user_idx` ON `jmap_push_subscriptions` (`user_id`);",
+        "CREATE TABLE `oidc_identities` (\n\t`issuer` text NOT NULL,\n\t`subject` text NOT NULL,\n\t`user_id` text NOT NULL REFERENCES `users`(`id`) ON DELETE cascade,\n\tPRIMARY KEY (`issuer`,`subject`)\n);",
+        "CREATE UNIQUE INDEX `oidc_identities_user_idx` ON `oidc_identities` (`issuer`,`user_id`);",
+        "CREATE TABLE `device_enrollments` (\n\t`code_sha256` text PRIMARY KEY NOT NULL,\n\t`user_id` text NOT NULL REFERENCES `users`(`id`) ON DELETE cascade,\n\t`device_ref` text NOT NULL,\n\t`device_name` text NOT NULL,\n\t`expires_at` integer NOT NULL,\n\t`used_at` integer,\n\t`api_key_id` text\n);",
+        "CREATE INDEX `device_enrollments_ref_idx` ON `device_enrollments` (`device_ref`);"
+      ]
     }
   ]
 }

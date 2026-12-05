@@ -379,6 +379,15 @@ async function openStoredBlob(ctx: JmapContext, blobId: string): Promise<BlobSou
 }
 
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
+async function senderMailbox(ctx: JmapContext, from: string, writable: Set<string>, tried: string) {
+	for (const mailboxId of writable) {
+		if (mailboxId === tried) continue;
+		const sender = await getAuthorizedSenderAddress(ctx.env, { userId: ctx.auth.userId, from, mailboxId }).catch(() => null);
+		if (sender) return sender;
+	}
+	return null;
+}
+
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
 	if ("error" in target) return target;
@@ -388,7 +397,11 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	try {
 		sender = await getAuthorizedSenderAddress(ctx.env, { userId: ctx.auth.userId, from, mailboxId: target.mailboxId });
 	} catch (error) {
-		return { error: { type: "forbidden", description: error instanceof Error ? error.message : "Cannot send from that address" } };
+		// Clients keep one Drafts folder per account, while every mailbox here has its own: file the draft with
+		// the writable mailbox the From address belongs to, if there is one.
+		const owner = await senderMailbox(ctx, from, accessible, target.mailboxId);
+		if (!owner) return { error: { type: "forbidden", description: error instanceof Error ? error.message : "Cannot send from that address" } };
+		sender = owner;
 	}
 	const addressList = (list: unknown) =>
 		Array.isArray(list) ? joinEmailAddressList((list as EmailAddressObject[]).map((item) => formatEmailAddress(item.email, item.name))) : "";

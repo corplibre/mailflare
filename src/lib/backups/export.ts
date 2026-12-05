@@ -89,6 +89,11 @@ export const INTERNAL_TABLES = [
 	// Web-push subscriptions are saved again by each client whenever it resolves
 	// its push state, and they reference sessions whose rows a restore replaces.
 	"push_subscriptions",
+	// MDM enrolment and JMAP push state hang off device keys; devices enrol again after a restore, and the
+	// IdP link is made again from the verified e-mail.
+	"jmap_push_subscriptions",
+	"oidc_identities",
+	"device_enrollments",
 	// Rate limit counters the Vercel runtime creates for itself; they expire within minutes.
 	"vercel_rate_limits",
 	// Import jobs are transient progress records tied to staged objects that a backup does not carry.
