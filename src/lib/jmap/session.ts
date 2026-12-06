@@ -1,5 +1,6 @@
 import { CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
-import type { JmapContext } from "./types";
+import { isPersonalAccount } from "./accounts";
+import type { AccessibleMailbox, JmapContext } from "./types";
 import { vapidCapability } from "@/lib/rex/jmap-push";
 
 /** Origin clients should use for JMAP: the configured APP_URL, else the origin the request arrived on. */
@@ -12,8 +13,12 @@ export function jmapSessionUrl(env: Pick<CloudflareEnv, "APP_URL">, request: Req
 	return `${jmapOrigin(env, request)}/jmap/session`;
 }
 
-/** The Session object (RFC 8620 §2). One account per API key: the key's user. */
-export function buildSession(ctx: JmapContext, sessionState: string) {
+/**
+ * The Session object (RFC 8620 §2). One account per Mailflare mailbox the login can reach (see accounts.ts);
+ * `isPersonal` is true for the login's own mailboxes and `isReadOnly` follows the permission it was given.
+ * A login with no mailbox gets an empty `accounts`, which is what the RFC prescribes.
+ */
+export function buildSession(ctx: JmapContext, sessionState: string, mailboxes: AccessibleMailbox[] = []) {
 	const base = `${ctx.origin}/jmap`;
 	return {
 		capabilities: {
@@ -31,31 +36,23 @@ export function buildSession(ctx: JmapContext, sessionState: string) {
 			[CAPABILITY_SUBMISSION]: {},
 			...vapidCapability(ctx.env),
 		},
-		accounts: {
-			[ctx.accountId]: {
-				name: ctx.auth.email,
-				isPersonal: true,
-				isReadOnly: false,
-				accountCapabilities: {
-					[CAPABILITY_MAIL]: {
-						maxMailboxesPerEmail: 1,
-						maxMailboxDepth: 2,
-						maxSizeMailboxName: 80,
-						maxSizeAttachmentsPerEmail: LIMITS.maxSizeAttachmentsPerEmail,
-						emailQuerySortOptions: ["receivedAt", "sentAt", "subject", "from", "size", "hasKeyword"],
-						mayCreateTopLevelMailbox: false,
-					},
-					[CAPABILITY_SUBMISSION]: {
-						maxDelayedSend: 0,
-						submissionExtensions: {},
-					},
+		accounts: Object.fromEntries(mailboxes.map((mailbox) => [mailbox.id, {
+			name: mailbox.displayName ? `${mailbox.displayName} <${mailbox.localPart}@${mailbox.hostname}>` : `${mailbox.localPart}@${mailbox.hostname}`,
+			isPersonal: isPersonalAccount(ctx, mailbox),
+			isReadOnly: mailbox.permission === "read_only",
+			accountCapabilities: {
+				[CAPABILITY_MAIL]: {
+					maxMailboxesPerEmail: 1,
+					maxMailboxDepth: 1,
+					maxSizeMailboxName: 80,
+					maxSizeAttachmentsPerEmail: LIMITS.maxSizeAttachmentsPerEmail,
+					emailQuerySortOptions: ["receivedAt", "sentAt", "subject", "from", "size", "hasKeyword"],
+					mayCreateTopLevelMailbox: mailbox.permission === "full_access",
 				},
+				...(mailbox.permission === "read_only" ? {} : { [CAPABILITY_SUBMISSION]: { maxDelayedSend: 0, submissionExtensions: {} } }),
 			},
-		},
-		primaryAccounts: {
-			[CAPABILITY_MAIL]: ctx.accountId,
-			[CAPABILITY_SUBMISSION]: ctx.accountId,
-		},
+		}])),
+		primaryAccounts: mailboxes.length ? { [CAPABILITY_MAIL]: mailboxes[0].id, ...(mailboxes[0].permission === "read_only" ? {} : { [CAPABILITY_SUBMISSION]: mailboxes[0].id }) } : {},
 		username: ctx.auth.email,
 		apiUrl: `${base}/api`,
 		downloadUrl: `${base}/download/{accountId}/{blobId}/{name}?type={type}`,

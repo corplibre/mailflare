@@ -12,7 +12,7 @@ import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { JmapError, invalidArguments } from "./errors";
-import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
+import { decodeBlobId, decodeMailboxRef, decodeThreadId, encodeThreadId, roleToStatus } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql, tieBreakToSql } from "./email-query";
@@ -693,7 +693,7 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	// Same D1 bound-parameter budget as loadMessages; dedupe so a repeated
 	// thread id cannot list its messages twice within one group.
 	const batch = Math.max(1, 100 - accessible.length - DRAFT_FILTER_PARAMS);
-	const unique = [...new Set(ids)];
+	const unique = [...new Set(ids.map(decodeThreadId))];
 	const rows: { id: string; thread: string }[] = [];
 	for (let offset = 0; offset < unique.length; offset += batch) {
 		rows.push(
@@ -709,8 +709,8 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	return {
 		accountId: ctx.accountId,
 		state: await getEmailState(ctx),
-		list: Array.from(grouped, ([id, emailIds]) => ({ id, emailIds })),
-		notFound: ids.filter((id) => !grouped.has(id)),
+		list: Array.from(grouped, ([id, emailIds]) => ({ id: encodeThreadId(id), emailIds })),
+		notFound: ids.filter((id) => !grouped.has(decodeThreadId(id))),
 	};
 };
 

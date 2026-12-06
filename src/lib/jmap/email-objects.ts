@@ -4,7 +4,7 @@ import { parseEmailAddressParts, splitEmailAddressList } from "@/lib/email/addre
 import { htmlToReadableText } from "@/lib/email/reply-content-utils";
 import type { PromotionMode } from "@/lib/promotions/settings";
 import { KEYWORD_DRAFT, KEYWORD_FLAGGED, KEYWORD_PROMOTION, KEYWORD_SEEN } from "./constants";
-import { attachmentBlobId, encodeMailboxRef, messageBlobId, statusToRole } from "./ids";
+import { encodeThreadId, attachmentBlobId, encodeMailboxRef, messageBlobId, statusToRole } from "./ids";
 import type { EmailAddressObject, EmailBodyPart, JmapContext } from "./types";
 
 type MessageRow = typeof messages.$inferSelect;
@@ -112,7 +112,7 @@ export function buildEmailObject(row: MessageRow, attachments: AttachmentRow[], 
 	return {
 		id: row.id,
 		blobId: messageBlobId(row.id),
-		threadId: threadIdFor(row),
+		threadId: encodeThreadId(threadIdFor(row)),
 		mailboxIds: mailboxIdsFor(row),
 		keywords: keywordsFor(row, options.promotionModes),
 		size,

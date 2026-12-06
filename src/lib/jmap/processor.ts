@@ -1,3 +1,4 @@
+import { contextForAccount } from "./accounts";
 import { CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
 import { JmapError } from "./errors";
 import { mailboxChanges, mailboxGet, mailboxQuery, mailboxSet } from "./mailboxes";
@@ -129,11 +130,15 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 		}
 		try {
 			const args = resolveCreatedIds(resolveReferences(rawArgs ?? {}, responses), ctx.createdIds);
-			if (args.accountId !== undefined && args.accountId !== ctx.accountId && name !== "Core/echo") {
-				responses.push(["error", { type: "accountNotFound" }, callId]);
-				continue;
+			let target: JmapContext | null = ctx;
+			if (args.accountId !== undefined && name !== "Core/echo") {
+				target = typeof args.accountId === "string" ? await contextForAccount(ctx, args.accountId) : null;
+				if (!target) {
+					responses.push(["error", { type: "accountNotFound" }, callId]);
+					continue;
+				}
 			}
-			const result = await handler(readOnly ? ctx : { ...ctx, memo: null }, args);
+			const result = await handler(readOnly ? target : { ...target, memo: null }, args);
 			calls.push(describeCall(name, args, Date.now() - callStartedAt));
 			if ("type" in result && typeof result.type === "string" && !("accountId" in result) && !("list" in result)) {
 				responses.push(["error", result, callId]);
@@ -143,7 +148,7 @@ export async function processRequest(ctx: JmapContext, request: JmapRequest): Pr
 			responses.push([name, clean, callId]);
 			// A successful submission removed the draft: report it the way RFC 8621 §7.5 describes.
 			if (name === "EmailSubmission/set" && __destroyedEmails?.length) {
-				responses.push(["Email/set", { accountId: ctx.accountId, oldState: clean.oldState, newState: clean.newState, updated: {}, destroyed: __destroyedEmails, created: {} }, callId]);
+				responses.push(["Email/set", { accountId: target.accountId, oldState: clean.oldState, newState: clean.newState, updated: {}, destroyed: __destroyedEmails, created: {} }, callId]);
 			}
 		} catch (error) {
 			if (error instanceof JmapError) {

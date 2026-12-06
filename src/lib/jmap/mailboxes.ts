@@ -94,11 +94,15 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 	const list: Array<Record<string, unknown>> = [];
 	let sortBase = 0;
 
+	// A mailbox addressed as its own account (RFC 8621 §2) has its role folders at the top level and no node for
+	// itself. Only the older whole-login account lists mailboxes as nodes with the folders beneath.
 	for (const mailbox of accessible) {
 		const address = `${mailbox.localPart}@${mailbox.hostname}`;
 		const accountId = encodeMailboxRef({ kind: "account", mailboxId: mailbox.id });
+		const hoist = ctx.accountMailboxId === mailbox.id;
+		const parentOf = hoist ? null : accountId;
 		const accountCounts = counts.get(accountId) ?? { total: 0, unread: 0 };
-		list.push({
+		if (!hoist) list.push({
 			id: accountId,
 			name: mailbox.displayName ? `${mailbox.displayName} <${address}>` : address,
 			parentId: null,
@@ -117,7 +121,7 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 			list.push({
 				id,
 				name: ROLE_NAMES[role],
-				parentId: accountId,
+				parentId: parentOf,
 				role,
 				sortOrder: sortBase + ROLE_ORDER[role],
 				totalEmails: c.total,
@@ -134,7 +138,7 @@ export async function buildAllMailboxes(ctx: JmapContext) {
 			list.push({
 				id,
 				name: folder.name,
-				parentId: accountId,
+				parentId: parentOf,
 				role: null,
 				sortOrder: sortBase + 10,
 				totalEmails: c.total,
@@ -200,7 +204,8 @@ export const mailboxSet: JmapMethodHandler = async (ctx, args) => {
 	const notDestroyed: Record<string, unknown> = {};
 
 	for (const [creationId, value] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
-		const parent = typeof value.parentId === "string" ? decodeMailboxRef(value.parentId) : null;
+		const topLevel = ctx.accountMailboxId && (value.parentId === null || value.parentId === undefined) ? ({ kind: "account", mailboxId: ctx.accountMailboxId } as const) : null;
+		const parent = topLevel ?? (typeof value.parentId === "string" ? decodeMailboxRef(value.parentId) : null);
 		const name = typeof value.name === "string" ? value.name.trim() : "";
 		const mailbox = parent && accessible.find((row) => row.id === parent.mailboxId);
 		if (!parent || parent.kind !== "account" || !mailbox || mailbox.permission !== "full_access") {
