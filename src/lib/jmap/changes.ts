@@ -5,7 +5,7 @@ import { greatest } from "@/db/sql";
 import { DRAFT_FILTER_PARAMS, draftsVisibleTo } from "@/lib/email/draft-access";
 import { isMissingTableError } from "@/lib/database-errors";
 import { listFoldersByMailbox, listJmapMailboxes } from "./access";
-import { encodeMailboxRef, SYSTEM_ROLES } from "./ids";
+import { encodeMailboxRef, encodeThreadId, SYSTEM_ROLES } from "./ids";
 import type { AccessibleMailbox, JmapContext } from "./types";
 import { coalesceChanges, formatState, parseState } from "./changes-utils";
 
@@ -207,7 +207,7 @@ export async function threadChangesSince(ctx: JmapContext, args: Record<string, 
 		else updated.push(thread);
 	}
 	const newState = result.hasMore ? formatState(result.lastSeq, result.scope.fingerprint) : result.scope.state;
-	return { accountId: ctx.accountId, oldState: args.sinceState, newState, hasMoreChanges: result.hasMore, created, updated, destroyed };
+	return { accountId: ctx.accountId, oldState: args.sinceState, newState, hasMoreChanges: result.hasMore, created: created.map(encodeThreadId), updated: updated.map(encodeThreadId), destroyed: destroyed.map(encodeThreadId) };
 }
 
 /**

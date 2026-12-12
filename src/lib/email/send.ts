@@ -1,3 +1,4 @@
+import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { isNodeRuntime } from "@/lib/runtime";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { getDb } from "@/db";
@@ -23,6 +24,8 @@ import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
 import { assertNoSuppressedRecipients, dropSuppressedRecipients } from "@/lib/deliverability/suppression";
 
 export type SendEmailInput = {
+	/** Remove the message instead of keeping a failed copy: for callers that still hold a draft. */
+	discardOnFailure?: boolean;
 	userId: string;
 	from: string;
 	/** One header-style list or an array; each entry may carry a display name. */
@@ -335,6 +338,11 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 			return;
 		}
 		const error = err instanceof Error ? err.message : "Send failed";
+		if (input.discardOnFailure) {
+			await deleteMessageWithObjects(env, db, messageId, null);
+			await dispatchWebhooks(env, input.userId, "message.failed", { messageId, error });
+			throw err;
+		}
 		await db.update(messages).set({ status: "failed" }).where(eq(messages.id, messageId));
 		await db
 			.update(outboundJobs)

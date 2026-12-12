@@ -12,7 +12,7 @@ import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { deleteMessageWithObjects } from "@/lib/email/message-cleanup";
 import { LIMITS, KEYWORD_FLAGGED, KEYWORD_SEEN } from "./constants";
 import { JmapError, invalidArguments } from "./errors";
-import { decodeBlobId, decodeMailboxRef, roleToStatus } from "./ids";
+import { decodeBlobId, decodeMailboxRef, decodeThreadId, encodeThreadId, roleToStatus } from "./ids";
 import { buildEmailObject, loadAttachmentsByMessage, resolveHeaderProperty } from "./email-objects";
 import { importFlags, parseReceivedAt, resolveDraftsMailbox } from "./email-import-utils";
 import { filterToSql, mailboxRefCondition, sortToSql, tieBreakToSql } from "./email-query";
@@ -20,7 +20,7 @@ import { getEmailState } from "./state";
 import { cachedForState } from "./state-cache";
 import { loadPromotionModes } from "@/lib/promotions/settings";
 import { listAccessibleMailboxIdSet, listJmapMailboxes } from "./access";
-import { deleteUpload, openUpload, readUpload, storeRawDraftMime } from "./blobs";
+import { deleteUpload, openUpload, readUpload, storeRawDraftMime, readBlob } from "./blobs";
 import type { Comparator, EmailAddressObject, Filter, JmapContext, JmapMethodHandler, JmapSetError, MailboxRef } from "./types";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 
@@ -349,7 +349,45 @@ function structuredDraftParts(structure: unknown, bodyValues: Record<string, { v
 	return { text, html, attachments };
 }
 
+/** An attachment's bytes, opened lazily so the size limit is checked before they are buffered. */
+type BlobSource = { size: number; name: string | null; type: string | null; read: () => Promise<ArrayBuffer>; cancel: () => Promise<void> };
+
+async function openDraftUpload(ctx: JmapContext, uploadId: string): Promise<BlobSource | null> {
+	const upload = await openUpload(ctx, uploadId);
+	if (!upload) return null;
+	return {
+		size: upload.size,
+		name: upload.customMetadata?.name ?? null,
+		type: upload.httpMetadata?.contentType ?? null,
+		read: () => upload.arrayBuffer(),
+		cancel: async () => { await upload.body?.cancel().catch(() => undefined); },
+	};
+}
+
+/** readBlob applies the same mailbox and private-draft checks as a download. */
+async function openStoredBlob(ctx: JmapContext, blobId: string): Promise<BlobSource | null> {
+	const blob = await readBlob(ctx, blobId);
+	if (!blob) return null;
+	const { body } = blob;
+	return {
+		size: blob.size,
+		name: blob.name,
+		type: blob.type,
+		read: () => (body instanceof ArrayBuffer ? Promise.resolve(body) : new Response(body).arrayBuffer()),
+		cancel: async () => { if (!(body instanceof ArrayBuffer)) await body.cancel().catch(() => undefined); },
+	};
+}
+
 /** Drafts are the only thing a client creates; everything else is a flag or a move. */
+async function senderMailbox(ctx: JmapContext, from: string, writable: Set<string>, tried: string) {
+	for (const mailboxId of writable) {
+		if (mailboxId === tried) continue;
+		const sender = await getAuthorizedSenderAddress(ctx.env, { userId: ctx.auth.userId, from, mailboxId }).catch(() => null);
+		if (sender) return sender;
+	}
+	return null;
+}
+
 async function createDraft(ctx: JmapContext, value: Record<string, unknown>, accessible: Set<string>) {
 	const target = resolveDraftsMailbox(value.mailboxIds, accessible);
 	if ("error" in target) return target;
@@ -359,7 +397,11 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	try {
 		sender = await getAuthorizedSenderAddress(ctx.env, { userId: ctx.auth.userId, from, mailboxId: target.mailboxId });
 	} catch (error) {
-		return { error: { type: "forbidden", description: error instanceof Error ? error.message : "Cannot send from that address" } };
+		// Clients keep one Drafts folder per account, while every mailbox here has its own: file the draft with
+		// the writable mailbox the From address belongs to, if there is one.
+		const owner = await senderMailbox(ctx, from, accessible, target.mailboxId);
+		if (!owner) return { error: { type: "forbidden", description: error instanceof Error ? error.message : "Cannot send from that address" } };
+		sender = owner;
 	}
 	const addressList = (list: unknown) =>
 		Array.isArray(list) ? joinEmailAddressList((list as EmailAddressObject[]).map((item) => formatEmailAddress(item.email, item.name))) : "";
@@ -397,20 +439,22 @@ async function createDraft(ctx: JmapContext, value: Record<string, unknown>, acc
 	let remainingBytes = maxMb * 1_000_000;
 	for (const part of parts.attachments) {
 		const blob = part.blobId ? decodeBlobId(part.blobId) : null;
-		const upload = blob?.kind === "up" ? await openUpload(ctx, blob.id) : null;
-		if (!upload) {
-			if (structured && part.blobId !== undefined) missingBlobs.push(part.blobId);
+		// A blobId may name a fresh upload, or an attachment or message the account already holds
+		// (RFC 8621 4.6): re-saving a draft and forwarding both send the latter.
+		const source = blob?.kind === "up" ? await openDraftUpload(ctx, blob.id) : blob ? await openStoredBlob(ctx, part.blobId!) : null;
+		if (!source) {
+			if (part.blobId !== undefined) missingBlobs.push(part.blobId);
 			continue;
 		}
-		if (upload.size > remainingBytes) {
-			await upload.body?.cancel().catch(() => undefined);
+		if (source.size > remainingBytes) {
+			await source.cancel();
 			return { error: { type: "tooLarge", description: `Attachments exceed the administrator's ${maxMb} MB outgoing limit` } };
 		}
-		const content = await upload.arrayBuffer();
+		const content = await source.read();
 		remainingBytes -= content.byteLength;
 		uploads.push({
-			filename: part.name ?? upload.customMetadata?.name ?? "attachment",
-			type: part.type ?? upload.httpMetadata?.contentType ?? "application/octet-stream",
+			filename: part.name ?? source.name ?? "attachment",
+			type: part.type ?? source.type ?? "application/octet-stream",
 			content,
 			disposition: part.disposition === "inline" ? "inline" : "attachment",
 			contentId: part.cid ?? null,
@@ -649,7 +693,7 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	// Same D1 bound-parameter budget as loadMessages; dedupe so a repeated
 	// thread id cannot list its messages twice within one group.
 	const batch = Math.max(1, 100 - accessible.length - DRAFT_FILTER_PARAMS);
-	const unique = [...new Set(ids)];
+	const unique = [...new Set(ids.map(decodeThreadId))];
 	const rows: { id: string; thread: string }[] = [];
 	for (let offset = 0; offset < unique.length; offset += batch) {
 		rows.push(
@@ -665,8 +709,8 @@ export const threadGet: JmapMethodHandler = async (ctx, args) => {
 	return {
 		accountId: ctx.accountId,
 		state: await getEmailState(ctx),
-		list: Array.from(grouped, ([id, emailIds]) => ({ id, emailIds })),
-		notFound: ids.filter((id) => !grouped.has(id)),
+		list: Array.from(grouped, ([id, emailIds]) => ({ id: encodeThreadId(id), emailIds })),
+		notFound: ids.filter((id) => !grouped.has(decodeThreadId(id))),
 	};
 };
 

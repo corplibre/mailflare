@@ -1,3 +1,4 @@
+import { contextForAccount, listAccounts } from "./accounts";
 import { getDb } from "@/db";
 import { authenticateApiRequest, hasScope } from "@/lib/api/key-auth";
 import { allowAppPasswordGuess, basicPassword } from "@/lib/auth/app-passwords";
@@ -50,7 +51,7 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	const ctx: JmapContext = { env, db: getDb(env), auth, accountId: auth.userId, origin: jmapOrigin(env, request), createdIds: {} };
 
 	if (path === "/jmap/session" && request.method === "GET") {
-		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx))), { headers: JSON_HEADERS });
+		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx), await listAccounts(ctx))), { headers: JSON_HEADERS });
 	}
 
 	if (path === "/jmap/api" && request.method === "POST") {
@@ -78,8 +79,9 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 		const decodedBlobId = tryDecodeURIComponent(blobId);
 		const decodedName = tryDecodeURIComponent(rawName);
 		if (decodedAccountId === null || decodedBlobId === null || decodedName === null) return new Response("Bad request", { status: 400, headers: corsHeaders() });
-		if (decodedAccountId !== ctx.accountId) return new Response("Not found", { status: 404, headers: corsHeaders() });
-		const blob = await readBlob(ctx, decodedBlobId);
+		const account = await contextForAccount(ctx, decodedAccountId);
+		if (!account) return new Response("Not found", { status: 404, headers: corsHeaders() });
+		const blob = await readBlob(account, decodedBlobId);
 		if (!blob) return new Response("Not found", { status: 404, headers: corsHeaders() });
 		const name = decodedName || blob.name || "blob";
 		const type = url.searchParams.get("type") || blob.type;
@@ -99,11 +101,12 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	const upload = path.match(/^\/jmap\/upload\/([^/]+)$/);
 	if (upload && request.method === "POST") {
 		const uploadAccountId = tryDecodeURIComponent(upload[1]);
-		if (uploadAccountId !== ctx.accountId) return problemResponse("accountNotFound", 404, "Unknown account");
+		const uploadAccount = uploadAccountId === null ? null : await contextForAccount(ctx, uploadAccountId);
+		if (!uploadAccount) return problemResponse("accountNotFound", 404, "Unknown account");
 		const type = request.headers.get("content-type") || "application/octet-stream";
 		const disposition = request.headers.get("content-disposition") ?? "";
 		const name = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)?.[1] ?? null;
-		const stored = await storeUpload(ctx, await request.arrayBuffer(), type, name ? (tryDecodeURIComponent(name) ?? name) : null);
+		const stored = await storeUpload(uploadAccount, await request.arrayBuffer(), type, name ? (tryDecodeURIComponent(name) ?? name) : null);
 		if (!stored) return problemResponse("limit", 413, "Upload too large", { limit: "maxSizeUpload" });
 		return new Response(JSON.stringify(stored), { status: 201, headers: JSON_HEADERS });
 	}
@@ -131,15 +134,20 @@ function eventSource(ctx: JmapContext, url: URL): Response {
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
 			const emit = async () => {
-				const email = await getEmailState(ctx);
-				const mailbox = await getMailboxState(ctx, email);
+				// One entry per account of the session (RFC 8620 §7.1 keys StateChange by account id).
+				const changed: Record<string, Record<string, string>> = {};
+				for (const account of await listAccounts(ctx)) {
+					const scoped = await contextForAccount(ctx, account.id);
+					if (!scoped) continue;
+					const email = await getEmailState(scoped);
+					changed[account.id] = { Mailbox: await getMailboxState(scoped, email), Email: email, Thread: email };
+				}
 				if (stopped) return;
-				const state = `${mailbox}|${email}`;
+				const state = JSON.stringify(changed);
 				if (state === last) {
 					controller.enqueue(encoder.encode(`event: ping\ndata: {"interval": ${ping}}\n\n`));
 				} else {
 					last = state;
-					const changed = { [ctx.accountId]: { Mailbox: mailbox, Email: email, Thread: email } };
 					controller.enqueue(encoder.encode(`event: state\ndata: ${JSON.stringify({ "@type": "StateChange", changed })}\n\n`));
 					if (closeAfter) {
 						stopped = true;
