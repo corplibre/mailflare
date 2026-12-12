@@ -651,6 +651,20 @@
         "ALTER TABLE `dav_collections` ADD `seed_started_at` bigint;",
         "ALTER TABLE `dav_collections` ADD `seed_cursor` text;"
       ]
+    },
+    {
+      "name": "0043_rex_provision_jmap_push.sql",
+      "statements": [
+        "CREATE TABLE `jmap_push_subscriptions` (\n\t`id` varchar(191) NOT NULL,\n\t`user_id` varchar(191) NOT NULL,\n\t`api_key_id` varchar(191) NOT NULL,\n\t`device_client_id` varchar(200) NOT NULL,\n\t`url` longtext NOT NULL,\n\t`p256dh` longtext NOT NULL,\n\t`auth` longtext NOT NULL,\n\t`verification_code` longtext NOT NULL,\n\t`verified` boolean NOT NULL DEFAULT false,\n\t`types` longtext,\n\t`expires_at` bigint NOT NULL,\n\tCONSTRAINT `jmap_push_subscriptions_id` PRIMARY KEY(`id`),\n\tCONSTRAINT `jmap_push_key_device_idx` UNIQUE(`api_key_id`,`device_client_id`)\n);",
+        "ALTER TABLE `jmap_push_subscriptions` ADD CONSTRAINT `jmap_push_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE cascade;",
+        "ALTER TABLE `jmap_push_subscriptions` ADD CONSTRAINT `jmap_push_key_fk` FOREIGN KEY (`api_key_id`) REFERENCES `api_keys`(`id`) ON DELETE cascade;",
+        "CREATE INDEX `jmap_push_user_idx` ON `jmap_push_subscriptions` (`user_id`);",
+        "CREATE TABLE `oidc_identities` (\n\t`issuer` varchar(191) NOT NULL,\n\t`subject` varchar(191) NOT NULL,\n\t`user_id` varchar(191) NOT NULL,\n\tCONSTRAINT `oidc_identities_pk` PRIMARY KEY(`issuer`,`subject`),\n\tCONSTRAINT `oidc_identities_user_idx` UNIQUE(`issuer`,`user_id`)\n);",
+        "ALTER TABLE `oidc_identities` ADD CONSTRAINT `oidc_identities_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE cascade;",
+        "CREATE TABLE `device_enrollments` (\n\t`code_sha256` varchar(191) NOT NULL,\n\t`user_id` varchar(191) NOT NULL,\n\t`device_ref` varchar(191) NOT NULL,\n\t`device_name` longtext NOT NULL,\n\t`expires_at` bigint NOT NULL,\n\t`used_at` bigint,\n\t`api_key_id` varchar(191),\n\tCONSTRAINT `device_enrollments_code` PRIMARY KEY(`code_sha256`)\n);",
+        "ALTER TABLE `device_enrollments` ADD CONSTRAINT `device_enrollments_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE cascade;",
+        "CREATE INDEX `device_enrollments_ref_idx` ON `device_enrollments` (`device_ref`);"
+      ]
     }
   ]
 }

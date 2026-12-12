@@ -165,3 +165,31 @@ test("Email/set keeps accepting the existing flat body representation", async (t
 	});
 	assert.deepEqual(storedBody(sqlite, result), { text_body: "Plain version", html_body: "<p>HTML version</p>" });
 });
+
+test("Email/set copies an attachment named by a stored attachment blobId", async (t) => {
+	const { ctx, sqlite } = await fixture(t);
+	const file = await app.storeUpload(ctx, new TextEncoder().encode("Notes content").buffer, "text/plain", "notes.txt");
+	const flat = (blobId) => ({
+		bodyValues: { text: { value: "Body" } },
+		textBody: [{ partId: "text", type: "text/plain" }],
+		attachments: [{ blobId, type: "text/plain", name: "notes.txt", disposition: "attachment" }],
+	});
+	const first = await createDraft(ctx, flat(file.blobId));
+	const stored = sqlite.prepare("SELECT id FROM message_attachments WHERE message_id = ?").get(first.created.draft.id);
+	const second = await createDraft(ctx, flat(`att~${stored.id}`));
+	assert.deepEqual(second.notCreated, {});
+	assert.deepEqual(
+		{ ...sqlite.prepare("SELECT filename, size FROM message_attachments WHERE message_id = ?").get(second.created.draft.id) },
+		{ filename: "notes.txt", size: 13 },
+	);
+});
+
+test("Email/set refuses a flat attachment it cannot read instead of dropping it", async (t) => {
+	const { ctx } = await fixture(t);
+	const result = await createDraft(ctx, {
+		bodyValues: { text: { value: "Body" } },
+		textBody: [{ partId: "text", type: "text/plain" }],
+		attachments: [{ blobId: "att~att_missing", type: "text/plain", name: "x.txt" }],
+	});
+	assert.equal(result.notCreated.draft.type, "blobNotFound");
+});

@@ -6,6 +6,7 @@ import { findApiKeyForSecret } from "@/lib/api/find-api-key";
 import type { ApiAuthResult } from "@/lib/api/key-auth-types";
 import { ADMIN_API_KEY_SCOPES } from "@/lib/api/scopes";
 import { getClientIp } from "@/lib/auth/client-ip";
+import { authenticateOidcBearer } from "@/lib/rex/oidc-bearer";
 
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 const ADMIN_SCOPES = new Set<string>(ADMIN_API_KEY_SCOPES);
@@ -51,7 +52,12 @@ export async function authenticateApiKeyValue(env: CloudflareEnv, key: string, o
 export async function authenticateApiRequest(env: CloudflareEnv, request: Request, protocol?: string): Promise<ApiAuthResult | null> {
 	const authorization = request.headers.get("Authorization") ?? "";
 	const options = protocol ? { usage: { protocol, ip: getClientIp(request) } } : undefined;
-	if (authorization.startsWith("Bearer ")) return authenticateApiKeyValue(env, authorization.slice(7), options);
+	if (authorization.startsWith("Bearer ")) {
+		const value = authorization.slice(7);
+		const byKey = await authenticateApiKeyValue(env, value, options);
+		// Only JMAP accepts an IdP access token, and only after the key lookup found nothing.
+		return byKey ?? (protocol === "jmap" ? authenticateOidcBearer(env, value) : null);
+	}
 	if (authorization.startsWith("Basic ")) {
 		let decoded = "";
 		try {

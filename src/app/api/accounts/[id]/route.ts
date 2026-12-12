@@ -1,3 +1,4 @@
+import { revokeDeviceKeysOfUser } from "@/lib/rex/provision";
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
@@ -143,6 +144,7 @@ export async function PATCH(request: Request, { params }: AccountRouteParams) {
 	// The primary admin always stays an enabled admin; only a transfer can move the role.
 	const role = account.isPrimaryAdmin ? "admin" : actorIsPrimary ? parsed.data.role : account.role;
 	const disabled = account.isPrimaryAdmin ? false : parsed.data.disabled;
+	if (!account.isPrimaryAdmin && parsed.data.disabled) await revokeDeviceKeysOfUser(access.env, id);
 	await db.update(users).set({
 		role,
 		disabled,

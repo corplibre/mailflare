@@ -29,6 +29,12 @@ export type JmapContext = {
 	db: AppDatabase;
 	auth: ApiAuthResult;
 	accountId: string;
+	/**
+	 * Set when the call addresses one Mailflare mailbox as its own JMAP account (RFC 8620 §1.6.2): the mailbox
+	 * id is the account id and the Mailbox tree is that mailbox's own, role folders at the top level. Unset for the
+	 * older whole-login account (account id = user id), which clients may still have cached.
+	 */
+	accountMailboxId?: string;
 	origin: string;
 	/** Client-assigned creation ids resolved so far in this request. */
 	createdIds: Record<string, JmapId>;

@@ -1,3 +1,4 @@
+import { sendJmapPush } from "@/lib/rex/jmap-push";
 import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { mailboxAccess, mailboxes } from "@/db/schema";
@@ -63,7 +64,7 @@ export async function notifyUsersOfNewMessage(
 				body: JSON.stringify(payload),
 			});
 		}),
-		...(payload.type === "agent_draft" ? [] : [sendPushNotifications(env, userIds, payload), sendNativePush(env, userIds, payload)]),
+		...(payload.type === "agent_draft" ? [] : [sendPushNotifications(env, userIds, payload), sendNativePush(env, userIds, payload), sendJmapPush(env, userIds, payload.mailboxId)]),
 	]);
 	for (const result of results) {
 		if (result.status === "rejected") console.error("New-message notification failed", result.reason);

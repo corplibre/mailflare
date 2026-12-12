@@ -243,6 +243,12 @@ async function sendSubscriptionPush(
 	});
 }
 
+/** One encrypted, VAPID-signed Web Push; null when no VAPID key is configured. */
+export async function sendEncryptedWebPush(env: CloudflareEnv, subscription: { endpoint: string; p256dh: string; auth: string }, payload: string): Promise<Response | null> {
+	const config = parseVapidConfig(env);
+	return config ? sendSubscriptionPush(config, subscription, payload) : null;
+}
+
 export type PushContent = {
 	title: string;
 	body: string;
