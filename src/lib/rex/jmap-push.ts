@@ -55,8 +55,14 @@ export const pushSubscriptionSet: JmapMethodHandler = async (ctx, args) => {
 		const keys = value.keys as { p256dh?: string; auth?: string } | undefined;
 		const deviceClientId = typeof value.deviceClientId === "string" ? value.deviceClientId.slice(0, 200) : "";
 		// Only known push services: the server POSTs to this URL.
-		if (!deviceClientId || !isSupportedPushEndpoint(url) || !keys?.p256dh || !keys.auth || !hasValidPushKeys({ p256dh: keys.p256dh, auth: keys.auth })) {
-			notCreated[creationId] = { type: "invalidProperties", properties: ["deviceClientId", "url", "keys"] };
+		// Name only what is actually wrong: clients word their error message after these properties.
+		const invalid = [
+			...(deviceClientId ? [] : ["deviceClientId"]),
+			...(isSupportedPushEndpoint(url) ? [] : ["url"]),
+			...(keys?.p256dh && keys.auth && hasValidPushKeys({ p256dh: keys.p256dh, auth: keys.auth }) ? [] : ["keys"]),
+		];
+		if (invalid.length || !keys?.p256dh || !keys.auth) {
+			notCreated[creationId] = { type: "invalidProperties", properties: invalid };
 			continue;
 		}
 		await ctx.db.delete(subs).where(and(own, eq(subs.deviceClientId, deviceClientId)));
