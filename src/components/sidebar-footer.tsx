@@ -5,6 +5,7 @@ import { useSidebar } from "./sidebar-state";
 import { useShortcuts } from "./shortcuts";
 import { Keyboard } from "@/components/icons";
 import { useLanguage } from "./language-provider";
+import { SourceLink } from "./source-link";
 
 export function SidebarFooter() {
 	const { t } = useLanguage();
@@ -48,6 +49,8 @@ export function PoweredBy({ className = "px-1" }: { className?: string }) {
         >
           Mailflare v{packageJson.version}
         </a>
+        {" · "}
+        <SourceLink />
       </p>
 	);
 }

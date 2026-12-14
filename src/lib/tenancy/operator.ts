@@ -2,7 +2,7 @@ import { z } from "zod";
 import { hashPassword } from "@/lib/auth/password";
 import { newId } from "@/lib/ids";
 import { clearTenantCache, listTenants, normalizeHost } from "./control";
-import { destroyTenantData, TENANT_SETTING_KEYS, type PlatformEnv } from "./index";
+import { destroyTenantData, TENANT_LIMIT_KEYS, TENANT_SETTING_KEYS, type PlatformEnv } from "./index";
 import type { Tenant } from "./types";
 
 /**
@@ -13,7 +13,7 @@ import type { Tenant } from "./types";
  *   DELETE /tenants/:id    (the tenant must be suspended first)
  */
 const domain = z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/, "Not a domain name");
-const settings = z.partialRecord(z.enum(TENANT_SETTING_KEYS), z.string().max(2000));
+const settings = z.partialRecord(z.enum([...TENANT_SETTING_KEYS, ...TENANT_LIMIT_KEYS]), z.string().max(2000));
 
 const createSchema = z.strictObject({
 	host: domain,
@@ -107,6 +107,7 @@ export async function handleOperatorRequest(request: Request, platform: Platform
 		await destroyTenantData(platform, tenant.id);
 		await control.batch([
 			control.prepare("DELETE FROM tenant_domains WHERE tenant_id = ?").bind(tenant.id),
+			control.prepare("DELETE FROM tenant_usage WHERE tenant_id = ?").bind(tenant.id),
 			control.prepare("DELETE FROM tenants WHERE id = ?").bind(tenant.id),
 		]);
 		clearTenantCache();

@@ -58,12 +58,19 @@ test("every bucket operation stays under the tenant's prefix", async () => {
 
 test("mail leaves only from a domain the tenant holds", async () => {
 	const sent = [];
-	const email = scopeEmail({ send: async (message) => (sent.push(message.from), { messageId: "m" }) }, ["one.test"]);
+	let allowance = 5;
+	const reserve = async (recipients) => recipients <= allowance && ((allowance -= recipients), true);
+	const email = scopeEmail({ send: async (message) => (sent.push(message.from), { messageId: "m" }) }, ["one.test"], reserve);
 	for (const from of ["a@one.test", "A <a@ONE.TEST>", { email: "a@one.test", name: "A" }]) await email.send({ from });
 	for (const from of ["a@two.test", "a@one.test <a@two.test>", "a@sub.one.test", { email: "a@two.test", name: "a@one.test" }, undefined]) {
 		await assert.rejects(email.send({ from }), /not assigned/);
 	}
 	assert.equal(sent.length, 3);
+
+	// Every address in to, cc and bcc counts against the day's allowance.
+	await assert.rejects(email.send({ from: "a@one.test", to: ["x@y.test", "z@y.test"], cc: "c@y.test" }), /sending limit/);
+	await email.send({ from: "a@one.test", to: ["x@y.test"], bcc: ["b@y.test"] });
+	assert.equal(sent.length, 4);
 });
 
 test("queue messages and realtime objects carry their tenant", async () => {
@@ -83,7 +90,7 @@ test("queue messages and realtime objects carry their tenant", async () => {
 
 test("operator-owned routes are closed however the path is written", () => {
 	const answer = (path) => managedRouteResponse(new Request(`https://one.example.com${path}`))?.status;
-	for (const path of ["/api/backups", "/api/backups/restore", "/api/%62ackups", "/API/Backups", "//api//backups", "/api/setup/status", "/api/auth/register", "/api/seed", "/api/admin/update"]) assert.equal(answer(path), 403, path);
+	for (const path of ["/api/backups", "/api/backups/restore", "/api/%62ackups", "/API/Backups", "//api//backups", "/api/setup/status", "/api/auth/register", "/api/seed", "/api/admin/update", "/api/backups.rsc", "/api/setup.rsc", "/api/seed%2Ersc", "/api/admin/migrations.rsc/"]) assert.equal(answer(path), 403, path);
 	for (const path of ["/setup", "/register", "/backups", "/backups.rsc"]) assert.equal(answer(path), 302, path);
 	for (const path of ["/api/messages", "/api/licenses", "/api/backups-list", "/inbox"]) assert.equal(answer(path), undefined, path);
 	assert.equal(answer("/api/%ZZ"), 400);

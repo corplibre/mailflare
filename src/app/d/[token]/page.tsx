@@ -1,5 +1,7 @@
 "use client";
 
+import { SourceLink } from "@/components/source-link";
+
 import { use, useEffect, useState } from "react";
 import { ChevronRight, Download } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
@@ -51,6 +53,7 @@ export default function PublicDrivePage({ params }: { params: Promise<{ token: s
 					{items.length === 0 ? <p className="p-10 text-center text-sm text-neutral-500">{t("drive.empty")}</p> : sortDriveItems(items, "name", true).map((entry) => <PublicRow key={entry.id} entry={entry} token={token} onOpen={setItemId} />)}
 				</div>
 			)}
+		<SourceLink className="p-3" />
 		</main>
 	);
 }

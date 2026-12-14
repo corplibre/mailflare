@@ -43,6 +43,8 @@ const nextConfig: NextConfig = {
 	serverExternalPackages: ["better-sqlite3", "nodemailer", "smtp-server", "ws"],
 	env: {
 		// Read by browser code: no WebSocket on Vercel, and large uploads go straight to object storage.
+		// For the source offer at /source; a build without git passes it in (Vercel sets VERCEL_GIT_COMMIT_SHA).
+		MAILFLARE_SOURCE_COMMIT: process.env.MAILFLARE_SOURCE_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA || "",
 		NEXT_PUBLIC_MAILFLARE_REALTIME: isVercel ? "poll" : "",
 		NEXT_PUBLIC_MAILFLARE_UPLOADS: isVercel ? "storage" : "",
 		...(isVercel ? { MAILFLARE_RUNTIME: "vercel" } : {}),

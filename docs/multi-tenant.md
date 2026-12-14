@@ -21,7 +21,7 @@ The deployment binds no `DB`, `BUCKET` or `EMAIL`, so code running without a ten
 1. `cp wrangler.tenant.jsonc.example wrangler.tenant.jsonc` and set `OPERATOR_HOST`.
 2. Create the D1 database `mailflare-control`, the R2 bucket `mailflare-tenants` and the queues named in the file.
 3. `npx wrangler d1 migrations apply CONTROL --remote -c wrangler.tenant.jsonc`
-4. `MAILFLARE_WRANGLER_CONFIG=wrangler.tenant.jsonc npm run build && npx wrangler deploy`
+4. `node scripts/deploy-tenants.mjs` (it refuses code that is not committed and pushed; see Source offer).
 5. `npx wrangler secret put OPERATOR_TOKEN -c wrangler.tenant.jsonc` (32 characters or more).
 6. Route the operator host and each tenant host to the Worker.
 
@@ -40,7 +40,16 @@ The administrator, its domain and mailbox are created on the tenant's first requ
 | `PATCH /tenants/:id` | `name`, `status` (`active` or `suspended`), `domains`, `settings` |
 | `DELETE /tenants/:id` | Delete a suspended tenant's database and files |
 
-`settings` takes `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS` and `PROVISION_ADMIN_TOKEN`. A change reaches every isolate within 15 seconds.
+`settings` takes `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS` and `PROVISION_ADMIN_TOKEN`, plus two limits:
+
+- `DAILY_RECIPIENT_LIMIT`: recipients per UTC day through Cloudflare Email Sending (default `500`). Mail sent with the tenant's own Resend or SES key is not counted.
+- `SHARED_AI`: `"true"` lets the tenant use the operator's Workers AI (off by default).
+
+A change reaches every isolate within 15 seconds.
+
+## Source offer (AGPL-3.0)
+
+Tenants use a modified version over a network, so section 13 requires offering them its source. `/source` states the licence and links to the deployed commit, and the sign-in, app, booking and shared-file pages link to it. This repository must stay public, and every deployed commit must be pushed to it. The licence covers the code, not the Mailflare name or logo.
 
 ## Licences
 
@@ -49,7 +58,7 @@ Licensing works as on a normal install and is per tenant: each tenant activates 
 ## Not covered
 
 - Backup and restore are closed to tenants. There is no per-tenant export yet.
-- No per-tenant limits on storage, sending or AI use. The AI binding and rate limiters are shared.
+- No per-tenant limit on storage. Rate limiters are shared.
 - Scheduled jobs run tenant by tenant in one invocation; watch this as the number of tenants grows.
 - A request already in flight on another isolate can recreate an empty database for a just-deleted tenant. Tenant ids are never reused.
 

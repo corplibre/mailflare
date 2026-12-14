@@ -19,9 +19,10 @@ function canonicalPath(pathname: string): string | null {
 
 export function managedRouteResponse(request: Request): Response | null {
 	const url = new URL(request.url);
-	const path = canonicalPath(url.pathname);
+	// The router drops an `.rsc` suffix before matching, for API routes too.
+	const path = canonicalPath(url.pathname)?.replace(/(\.rsc)+(?=\/?$)/, "") ?? null;
 	if (path === null) return new Response("Bad request", { status: 400 });
 	if (BLOCKED_API.some((prefix) => under(path, prefix))) return Response.json({ error: "Managed by the operator" }, { status: 403 });
-	if (BLOCKED_PAGES.some((prefix) => under(path.replace(/\.rsc$/, ""), prefix))) return Response.redirect(new URL("/login", url).toString(), 302);
+	if (BLOCKED_PAGES.some((prefix) => under(path, prefix))) return Response.redirect(new URL("/login", url).toString(), 302);
 	return null;
 }

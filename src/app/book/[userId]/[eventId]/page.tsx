@@ -1,5 +1,7 @@
 "use client";
 
+import { SourceLink } from "@/components/source-link";
+
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -164,5 +166,6 @@ export default function PublicBookingEventPage() {
 						</>}
 				</div>}
 		</div>
-	</main>;
+	<SourceLink className="p-3" />
+		</main>;
 }

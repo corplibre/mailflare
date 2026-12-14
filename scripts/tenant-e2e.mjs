@@ -188,6 +188,25 @@ try {
 		assert.ok(!(await as(b, "/api/messages?direction=outbound")).text.includes("sent-by-a"));
 	});
 
+	await check("the operator's daily recipient limit stops further sending", async () => {
+		assert.equal((await operator(`/tenants/${a.id}`, { method: "PATCH", body: { settings: { DAILY_RECIPIENT_LIMIT: "1" } } })).status, 200);
+		const mailbox = (await as(a, "/api/mailboxes")).json.mailboxes[0];
+		const sent = await as(a, "/api/send", { method: "POST", body: { from: a.email, to: ["someone@outside.test"], subject: "over-limit", text: "hello", mailboxId: mailbox.id } });
+		let row;
+		for (let attempt = 0; attempt < 40 && !["sent", "failed"].includes(row?.status); attempt += 1) {
+			await sleep(500);
+			row = (await as(a, "/api/messages?direction=outbound")).json?.messages?.find((message) => message.subject === "over-limit");
+		}
+		assert.notEqual(row?.status, "sent", `${sent.status} ${sent.text}`);
+	});
+
+	await check("anyone can reach the source offer without signing in", async () => {
+		const response = await call(a.host, "/source", { origin: false });
+		assert.equal(response.status, 200);
+		assert.match(response.text, /github\.com\/corplibre\/mailflare\/tree\/[0-9a-f]{40}/);
+		assert.match(response.text, /Affero/);
+	});
+
 	await check("mail for a domain no tenant holds is rejected", async () => {
 		const response = await deliver("someone@nobody.test", "for-nobody");
 		assert.notEqual(response.status, 200, response.text);

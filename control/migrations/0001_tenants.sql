@@ -16,3 +16,11 @@ CREATE TABLE tenant_domains (
 	tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE
 );
 CREATE INDEX tenant_domains_tenant_idx ON tenant_domains (tenant_id);
+
+-- Recipients each tenant has sent to through the platform's mail service, per UTC day.
+CREATE TABLE tenant_usage (
+	tenant_id TEXT NOT NULL,
+	day TEXT NOT NULL,
+	recipients INTEGER NOT NULL,
+	PRIMARY KEY (tenant_id, day)
+);

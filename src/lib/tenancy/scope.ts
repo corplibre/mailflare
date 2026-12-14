@@ -78,11 +78,16 @@ function senderDomain(from: unknown): string {
 	return address.slice(address.lastIndexOf("@") + 1).trim().toLowerCase();
 }
 
-/** The mail binding is the platform's, so it must not send as a domain another tenant holds. */
-export function scopeEmail(email: SendEmail, domains: readonly string[]): SendEmail {
+/**
+ * The mail binding is the platform's, so it must not send as a domain another tenant holds, nor let one
+ * tenant spend the reputation all of them share: `reserve` counts the recipients and may refuse.
+ */
+export function scopeEmail(email: SendEmail, domains: readonly string[], reserve: (recipients: number) => Promise<boolean>): SendEmail {
 	return {
-		send(message: { from: unknown }) {
-			if (!domains.includes(senderDomain(message.from))) return Promise.reject(new Error("This sender domain is not assigned to this workspace"));
+		async send(message: { from: unknown; to?: unknown; cc?: unknown; bcc?: unknown }) {
+			if (!domains.includes(senderDomain(message.from))) throw new Error("This sender domain is not assigned to this workspace");
+			const recipients = [message.to, message.cc, message.bcc].flat().filter(Boolean).length;
+			if (!(await reserve(Math.max(1, recipients)))) throw new Error("This workspace has reached today's sending limit");
 			// Called as a method: a binding is an RPC stub, whose functions cannot be `.call`ed.
 			return (email as unknown as { send(value: unknown): Promise<EmailSendResult> }).send(message);
 		},

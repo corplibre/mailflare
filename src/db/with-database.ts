@@ -26,6 +26,8 @@ export function withDatabase(env: CloudflareEnv): CloudflareEnv {
 	if (proxies.has(env)) return env;
 	const cached = wrapped.get(env);
 	if (cached) return cached;
+	// A tenant's database is already in its env; the process-wide DATABASE_URL must never replace it.
+	if (env.MAILFLARE_TENANT) return env;
 	const config = getDatabaseConfig(env);
 	if (config.driver === "d1") return env;
 	const key = `${config.driver}|${config.url}`;
