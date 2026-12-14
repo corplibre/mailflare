@@ -1,0 +1,149 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "mailflare-tenants",
+	"main": "./worker.tenant.ts",
+	// Multi-tenant deployment. See docs/multi-tenant.md. There is deliberately no DB, BUCKET or EMAIL binding:
+	// each tenant's env builds its own from TENANT_DB, SHARED_BUCKET and SHARED_EMAIL.
+	"compatibility_date": "2026-05-20",
+	"keep_vars": true,
+	"vars": {
+		// The operator API answers only on this hostname, with the OPERATOR_TOKEN secret.
+		"OPERATOR_HOST": "operator.example.com",
+	},
+	"compatibility_flags": [
+		"nodejs_compat",
+		"global_fetch_strictly_public"
+	],
+	"assets": {
+		"binding": "ASSETS",
+		"not_found_handling": "none",
+	},
+	"images": {
+		"binding": "IMAGES",
+	},
+	"services": [
+		{
+			"binding": "WORKER_SELF_REFERENCE",
+			"service": "mailflare-tenants",
+		},
+	],
+	"durable_objects": {
+		"bindings": [
+			{
+				"name": "REALTIME",
+				"class_name": "RealtimeHub",
+			},
+			{
+				"name": "TENANT_DB",
+				"class_name": "TenantDb",
+			},
+		],
+	},
+	"migrations": [
+		{
+			"tag": "v1",
+			"new_sqlite_classes": [
+				"RealtimeHub",
+				"TenantDb",
+			],
+		},
+	],
+	"triggers": {
+		"crons": ["0 2 * * *", "*/5 * * * *"],
+	},
+	"ratelimits": [
+		{
+			"name": "LOGIN_RATE_LIMIT",
+			"namespace_id": "1001",
+			"simple": {
+				"limit": 20,
+				"period": 60,
+			},
+		},
+		{
+			"name": "DEVICE_LOGIN_RATE_LIMIT",
+			"namespace_id": "1003",
+			"simple": { "limit": 10, "period": 60 },
+		},
+		{
+			"name": "DAV_RATE_LIMIT",
+			"namespace_id": "1004",
+			"simple": { "limit": 600, "period": 60 },
+		},
+		{
+			"name": "DAV_WRITE_RATE_LIMIT",
+			"namespace_id": "1005",
+			"simple": { "limit": 120, "period": 60 },
+		},
+		{
+			"name": "AGENT_RATE_LIMIT",
+			"namespace_id": "1002",
+			"simple": { "limit": 120, "period": 60 },
+		},
+	],
+	"observability": {
+		"enabled": true,
+		"traces": { "enabled": false },
+	},
+	"upload_source_maps": true,
+	"send_email": [
+		{
+			"name": "SHARED_EMAIL",
+			"remote": true,
+		},
+	],
+	"ai": { "binding": "AI", "remote": true },
+	"d1_databases": [
+		{
+			"binding": "CONTROL",
+			"database_name": "mailflare-control",
+			"migrations_dir": "control/migrations",
+		},
+	],
+	"r2_buckets": [
+		{
+			"binding": "SHARED_BUCKET",
+			"bucket_name": "mailflare-tenants",
+		},
+	],
+	"queues": {
+		"producers": [
+			{
+				"binding": "INBOUND_QUEUE",
+				"queue": "mailflare-tenants-inbound",
+			},
+			{
+				"binding": "OUTBOUND_QUEUE",
+				"queue": "mailflare-tenants-outbound",
+			},
+			{
+				"binding": "AGENT_QUEUE",
+				"queue": "mailflare-tenants-agent",
+			},
+		],
+		"consumers": [
+			{
+				"queue": "mailflare-tenants-inbound",
+				"max_batch_size": 5,
+				// New mail should reach the inbox at once; do not wait up to 5 s for a batch to fill.
+				"max_batch_timeout": 1,
+				// Mail waits out a database that is behind the code (300 s per retry, about an hour); see docs/deployment.md.
+				// Keep in step with INBOUND_MAX_RETRIES in worker-utils.ts: the last failed attempt moves the raw mail to dead/.
+				"max_retries": 12,
+				"dead_letter_queue": "mailflare-tenants-inbound-dlq",
+			},
+			{
+				"queue": "mailflare-tenants-outbound",
+				"max_batch_size": 5,
+				// Sends wait out the undo window already; do not also wait for a batch to fill.
+				"max_batch_timeout": 1,
+				"max_retries": 3,
+			},
+			{
+				"queue": "mailflare-tenants-agent",
+				"max_batch_size": 1,
+				"max_retries": 3,
+			},
+		],
+	},
+}

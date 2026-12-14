@@ -6,6 +6,7 @@ import { getSecurityHeaders } from "./src/lib/security/headers";
 // "node" (self-hosted), "vercel", or undefined (Cloudflare, built by vinext). Vercel sets VERCEL on its builders.
 const runtime = process.env.MAILFLARE_RUNTIME || (process.env.VERCEL ? "vercel" : undefined);
 const isVercel = runtime === "vercel";
+const sourceCommit = process.env.MAILFLARE_SOURCE_COMMIT || process.env.VERCEL_GIT_COMMIT_SHA;
 
 /**
  * On Vercel the browser PUTs large uploads straight to storage, which the content security policy must allow:
@@ -43,6 +44,9 @@ const nextConfig: NextConfig = {
 	serverExternalPackages: ["better-sqlite3", "nodemailer", "smtp-server", "ws"],
 	env: {
 		// Read by browser code: no WebSocket on Vercel, and large uploads go straight to object storage.
+		// For the source offer at /source; a build without git passes it in (Vercel sets VERCEL_GIT_COMMIT_SHA).
+		// Only when known: an empty value here would override the commit vite.config.ts reads from git.
+		...(sourceCommit ? { MAILFLARE_SOURCE_COMMIT: sourceCommit } : {}),
 		NEXT_PUBLIC_MAILFLARE_REALTIME: isVercel ? "poll" : "",
 		NEXT_PUBLIC_MAILFLARE_UPLOADS: isVercel ? "storage" : "",
 		...(isVercel ? { MAILFLARE_RUNTIME: "vercel" } : {}),

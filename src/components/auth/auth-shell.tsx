@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useBranding } from "@/components/branding-provider";
 import { LanguageSelector } from "@/components/language-selector";
+import { SourceLink } from "@/components/source-link";
 import type { AuthShellProps } from "./types";
 
 export function AuthShell({
@@ -94,6 +95,7 @@ export function AuthShell({
           <div className="mt-auto pt-8 lg:hidden">
             <LanguageSelector variant="text" />
           </div>
+          <SourceLink className="mt-6 self-start" />
         </section>
       </main>
     </div>

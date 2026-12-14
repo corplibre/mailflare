@@ -1,5 +1,6 @@
 "use client";
 
+import { SourceLink } from "@/components/source-link";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -40,6 +41,7 @@ export default function PublicBookingListPage() {
 				<img src={branding.iconUrl} width={24} height={24} alt={branding.appName || "Mailflare"} />
 				<span className="truncate font-semibold">{branding.appName}</span>
 			</div>
+			<SourceLink className="mt-3 self-start" />
 		</div>
 	</main>;
 }

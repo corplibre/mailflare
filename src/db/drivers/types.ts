@@ -19,6 +19,8 @@ export interface SqlExecutor {
 	query(sql: string, params: unknown[], mode: RowMode): Promise<QueryResult>;
 	/** Run `fn` atomically on one connection. Absent for HTTP drivers that cannot hold a transaction open. */
 	transaction?<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T>;
+	/** Run fixed statements atomically, for a driver that can do that but cannot hold a transaction open. */
+	batch?(statements: Array<{ sql: string; params: unknown[]; mode: RowMode }>): Promise<QueryResult[]>;
 	close?(): Promise<void>;
 }
 

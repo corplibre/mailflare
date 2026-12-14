@@ -56,8 +56,9 @@ export async function authenticateOidcBearer(env: OidcEnv, token: string): Promi
 	if (!issuer || token.length < 20 || token.length > 4096) return null;
 	const db = getDb({ DB: env.DB_PRIMARY ?? env.DB });
 	const tokenKey = await sha256Hex(token);
+	const cacheKey = `${env.MAILFLARE_TENANT?.id ?? ""}:${tokenKey}`;
 	let userId: string | null;
-	const hit = cache.get(tokenKey);
+	const hit = cache.get(cacheKey);
 	if (hit && hit.until > Date.now()) userId = hit.userId;
 	else {
 		userId = null;
@@ -85,7 +86,7 @@ export async function authenticateOidcBearer(env: OidcEnv, token: string): Promi
 			}
 		}
 		if (cache.size > 500) cache.clear();
-		cache.set(tokenKey, { until: Date.now() + CACHE_MS, userId });
+		cache.set(cacheKey, { until: Date.now() + CACHE_MS, userId });
 	}
 	if (!userId) return null;
 	const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);

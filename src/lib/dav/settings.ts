@@ -8,11 +8,12 @@ const CACHE_MS = 30_000;
 export type DavSwitches = { calendar: boolean; contacts: boolean };
 
 const OFF: DavSwitches = { calendar: false, contacts: false };
-let cached: { value: DavSwitches; at: number } | null = null;
+/** Keyed by tenant; a single-tenant install has one entry. */
+const cached = new Map<string, { value: DavSwitches; at: number }>();
 
 /** Forget the cached switches, so an administrator's change shows at once in this isolate (others catch up within 30 s). */
 export function clearDavEnabledCache() {
-	cached = null;
+	cached.clear();
 }
 
 /**
@@ -23,7 +24,9 @@ export function clearDavEnabledCache() {
  */
 export async function getDavSwitches(env: CloudflareEnv): Promise<DavSwitches> {
 	const now = Date.now();
-	if (cached && now - cached.at < CACHE_MS) return cached.value;
+	const tenant = env.MAILFLARE_TENANT?.id ?? "";
+	const hit = cached.get(tenant);
+	if (hit && now - hit.at < CACHE_MS) return hit.value;
 	let value = OFF;
 	try {
 		const db = getDb(env);
@@ -38,7 +41,7 @@ export async function getDavSwitches(env: CloudflareEnv): Promise<DavSwitches> {
 	} catch (error) {
 		if (!isMissingColumnError(error)) console.warn("Could not read the CalDAV/CardDAV switches; treating them as off", error);
 	}
-	cached = { value, at: now };
+	cached.set(tenant, { value, at: now });
 	return value;
 }
 

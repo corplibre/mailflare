@@ -1,3 +1,5 @@
+import { getTenantEnv } from "@/lib/tenancy/context";
+
 /**
  * Caches results of external spam lookups (blocklists, RDAP) per isolate and in object storage. The Cache API
  * is not an option: it does nothing on workers.dev hostnames and does not exist in the self-hosted runtime.
@@ -15,7 +17,9 @@ export async function cachedLookup<T>(
 	load: () => Promise<T>,
 ): Promise<T> {
 	const now = Date.now();
-	const cached = memory.get(key);
+	// Each tenant asks with its own lookup keys, so one tenant's answers are not another's.
+	const memoryKey = `${getTenantEnv()?.MAILFLARE_TENANT?.id ?? ""}/${key}`;
+	const cached = memory.get(memoryKey);
 	if (cached && cached.expires > now) return cached.value as T;
 
 	const storageKey = `${STORAGE_PREFIX}${key}.json`;
@@ -24,7 +28,7 @@ export async function cachedLookup<T>(
 			const object = await bucket.get(storageKey);
 			const stored = object ? ((await object.json()) as { expires: number; value: T }) : null;
 			if (stored && stored.expires > now) {
-				remember(key, stored.expires, stored.value);
+				remember(memoryKey, stored.expires, stored.value);
 				return stored.value;
 			}
 		} catch {}
@@ -32,7 +36,7 @@ export async function cachedLookup<T>(
 
 	const value = await load();
 	const expires = now + ttlSeconds(value) * 1000;
-	remember(key, expires, value);
+	remember(memoryKey, expires, value);
 	if (bucket) {
 		await bucket.put(storageKey, JSON.stringify({ expires, value }), { httpMetadata: { contentType: "application/json" } }).catch(() => {});
 	}

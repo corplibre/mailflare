@@ -82,6 +82,10 @@ function buildDrizzle(config: DatabaseConfig, ctx: ExecutorContext, schema: Reco
 			return { rows: result.rows as never[] };
 		},
 		async (queries) => {
+			if (ctx.base.batch) {
+				const results = await ctx.base.batch(queries.map((query) => ({ sql: query.sql, params: query.params, mode: "array" as const })));
+				return results.map((result, i) => ({ rows: (queries[i].method === "get" ? result.rows[0] : result.rows) as never }));
+			}
 			const run = async (exec: SqlExecutor) => {
 				const out: Array<{ rows: never }> = [];
 				for (const query of queries) {
@@ -98,7 +102,11 @@ function buildDrizzle(config: DatabaseConfig, ctx: ExecutorContext, schema: Reco
 }
 
 export function openExternalDatabase(config: DatabaseConfig, shared: boolean): ExternalDatabase {
-	const base = openExecutor(config, shared);
+	return openDatabaseFromExecutor(openExecutor(config, shared), config);
+}
+
+/** An `env.DB` over an executor the caller built (one Durable Object database per tenant). */
+export function openDatabaseFromExecutor(base: SqlExecutor, config: DatabaseConfig): ExternalDatabase {
 	const ctx: ExecutorContext = { base, tx: null };
 	const compat = new CompatDatabase(config.dialect, base, () => ctx.tx) as ExternalDatabase;
 	Object.defineProperties(compat, {
