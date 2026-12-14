@@ -98,3 +98,9 @@ interface CloudflareEnv {
 	/** Contact URI for VAPID, e.g. mailto:admin@example.com or https://mail.example.com. */
 	VAPID_SUBJECT?: string;
 }
+
+/** Multi-tenant deployment (worker.tenant.ts). Unset on a normal install. */
+interface CloudflareEnv {
+	/** Set per request: the tenant being served and the mail domains it may use. */
+	MAILFLARE_TENANT?: import("./src/lib/tenancy/types").TenantContext;
+}

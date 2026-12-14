@@ -74,8 +74,9 @@ export function wrapDatabase<T extends object>(db: T, dialect: DatabaseDialect, 
 				meta: { changes: result.affectedRows, last_row_id: result.insertId ?? 0, rows_written: result.affectedRows, changed_db: result.affectedRows > 0 },
 			};
 		},
-		batch,
 	};
+	// A driver with its own atomic batch keeps drizzle's batch, which sends every statement at once.
+	if (!ctx.base.batch) overrides.batch = batch;
 
 	if (dialect === "mysql") {
 		overrides.insert = (table: AnyTable) => new MysqlInsertShim(raw as unknown as MysqlDb, table);

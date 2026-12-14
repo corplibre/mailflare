@@ -77,6 +77,10 @@ export class CompatDatabase {
 			}
 			return results;
 		};
+		if (this.base.batch) {
+			const results = await this.base.batch(statements.map((statement) => ({ sql: statement.sql, params: statement.params, mode: "object" as const })));
+			return results.map((result) => ({ results: result.rows as T[], success: true as const, meta: meta(result.affectedRows, result.insertId) }));
+		}
 		return this.base.transaction ? this.base.transaction(run) : run(this.base);
 	}
 
