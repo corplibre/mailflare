@@ -1,10 +1,11 @@
 /**
  * What the operator owns in a multi-tenant deployment: first-run setup (the operator creates the first
  * administrator), updates and migrations (one deploy upgrades every tenant), seeding, and backup restore
- * (a restored file could bring in domains the tenant was never assigned).
+ * (a restored file could bring in domains the tenant was never assigned). Licence keys have nothing to do here:
+ * a tenant has every licensed feature (licence.ts).
  */
-const BLOCKED_API = ["/api/setup", "/api/auth/register", "/api/seed", "/api/backups", "/api/admin/update", "/api/admin/migrations"];
-const BLOCKED_PAGES = ["/setup", "/register", "/onboarding", "/backups"];
+const BLOCKED_API = ["/api/setup", "/api/auth/register", "/api/seed", "/api/backups", "/api/admin/update", "/api/admin/migrations", "/api/licenses/activate", "/api/licenses/validate", "/api/licenses/deactivate"];
+const BLOCKED_PAGES = ["/setup", "/register", "/onboarding", "/backups", "/licenses"];
 
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 

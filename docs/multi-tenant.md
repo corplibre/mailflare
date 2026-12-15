@@ -77,7 +77,7 @@ Tenants use a modified version over a network, so section 13 requires offering t
 
 ## Licences
 
-Licensing works as on a normal install and is per tenant: each tenant activates its own key under **Admin → Licences**. Without one a tenant has one account.
+A tenant needs no licence key: every licensed feature (more accounts with no seat limit, shared mailboxes, forwarding, custom branding) is on, and licence activation is closed. This is the operator's decision for this deployment only (2026-12-15), made under the AGPL-3.0. A single-tenant install (`worker.ts`) is gated as before.
 
 ## Not covered
 
@@ -99,4 +99,7 @@ It creates a throwaway tenant on a host and domain already routed to the Worker,
 cp wrangler.tenant.jsonc.example wrangler.tenant.jsonc   # set OPERATOR_HOST to operator.localhost
 MAILFLARE_WRANGLER_CONFIG=wrangler.tenant.jsonc npm run build
 node scripts/tenant-e2e.mjs
+
+npm run build                        # the single-tenant worker
+node scripts/single-tenant-gate-e2e.mjs   # its licence checks still apply
 ```

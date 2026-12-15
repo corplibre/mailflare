@@ -1,8 +1,10 @@
 import { eq } from "drizzle-orm";
 import type { AppDatabase } from "@/db";
 import { licenseSettings } from "@/db/schema";
+import { isTenantDeployment } from "@/lib/tenancy/licence";
 
 export async function isTeamMailboxSharingEnabled(db: AppDatabase): Promise<boolean> {
+	if (isTenantDeployment()) return true;
 	try {
 		const [license] = await db
 			.select({ plan: licenseSettings.plan, state: licenseSettings.state })
