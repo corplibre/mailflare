@@ -114,14 +114,16 @@ export function withoutAccountContacts<T extends { resetEmail?: string | null }>
 	return rest;
 }
 
-/** Admin session on an installation licensed for Team-only mailbox sharing. */
+/** Admin session for managing who shares a mailbox. Needs no licence in this fork; adding accounts still does. */
 export async function requireTeamSharingAdmin(request: Request) {
-	const access = await requireTeamAdmin(request);
-	if (access.error) return access;
-	if (!(await getLicenseEntitlements(access.env)).canShareMailboxes) {
-		return { ...access, error: NextResponse.json({ error: "A Team license is required to share inboxes" }, { status: 403 }) };
+	const env = getEnv();
+	try {
+		const user = await requireUser(env, request);
+		assertAdmin(user);
+		return { env, user, error: null };
+	} catch {
+		return { env, user: null, error: NextResponse.json({ error: "Forbidden" }, { status: 403 }) };
 	}
-	return access;
 }
 
 export async function requireTeamAdmin(request: Request) {

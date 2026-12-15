@@ -63,6 +63,10 @@ try {
 	const shared = await call("/api/mailboxes", { type: "shared", localPart: "team", domainId: domains[0].id, displayName: "Team" });
 	assert.equal(shared.status, 200, await shared.clone().text());
 	console.log("ok   it can create a shared mailbox");
+	const { id: sharedId } = await shared.json();
+	const members = await call(`/api/mailboxes/${sharedId}/access`);
+	assert.equal(members.status, 200, await members.clone().text());
+	console.log("ok   it can list who shares it");
 
 	const activation = await call("/api/licenses/activate", {});
 	assert.ok(![403, 404].includes(activation.status), `activation is closed: ${activation.status}`);
