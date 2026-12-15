@@ -45,9 +45,9 @@ async function fixture(t, rows) {
 		INSERT INTO mailboxes (id, user_id, domain_id, local_part, display_name, use_all_domains, type, disabled, created_at) VALUES ('${MAILBOX}', 'admin', 'one', 'support', 'Support', 1, 'personal', 0, 1);
 	`);
 	const insert = database.db.prepare(
-		`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, read, starred, created_at) VALUES (?, 'admin', '${MAILBOX}', 'inbound', ?, 'support@one.test', ?, 'received', 0, 0, ?)`,
+		`INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, read, starred, created_at) VALUES (?, 'admin', '${MAILBOX}', 'inbound', ?, 'support@one.test', ?, 'received', ?, 0, ?)`,
 	);
-	for (const row of rows) insert.run(row.id, row.from ?? "a@one.test", row.subject ?? null, row.at ?? 2);
+	for (const row of rows) insert.run(row.id, row.from ?? "a@one.test", row.subject ?? null, row.read ?? 0, row.at ?? 2);
 	const env = { DB: database };
 	return {
 		env,
@@ -97,4 +97,17 @@ test("a negative position still counts back from the end", async (t) => {
 	const res = await query(ctx, { sort: [{ property: "subject", isAscending: true }], position: -1 });
 	assert.equal(res.position, 2);
 	assert.deepEqual(res.ids, ["m_c"]);
+});
+
+test("a keyword that is not stored does not sort by the read flag: a client's $pinned then newest keeps new unread mail on top", async (t) => {
+	const ctx = await fixture(t, [{ id: "m_read_old", read: 1, at: 10 }, { id: "m_unread_new", read: 0, at: 30 }, { id: "m_read_mid", read: 1, at: 20 }]);
+	const sort = [{ property: "hasKeyword", keyword: "$pinned", isAscending: false }, { property: "receivedAt", isAscending: false }];
+	assert.deepEqual((await query(ctx, { sort })).ids, ["m_unread_new", "m_read_mid", "m_read_old"]);
+	assert.deepEqual((await query(ctx, { sort: [{ property: "hasKeyword", keyword: "$pinned" }] })).ids, ["m_unread_new", "m_read_mid", "m_read_old"], "only unstored keywords: newest first");
+});
+
+test("hasKeyword still sorts by the stored $seen flag", async (t) => {
+	const ctx = await fixture(t, [{ id: "m_read", read: 1, at: 30 }, { id: "m_unread", read: 0, at: 10 }]);
+	const res = await query(ctx, { sort: [{ property: "hasKeyword", keyword: "$seen", isAscending: false }, { property: "receivedAt", isAscending: false }] });
+	assert.deepEqual(res.ids, ["m_read", "m_unread"]);
 });

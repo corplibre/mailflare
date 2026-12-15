@@ -151,31 +151,36 @@ export function filterToSql(filter: Filter | null | undefined, accessible: Set<s
 
 export function sortToSql(sort: Comparator[] | null | undefined): SQL[] {
 	const comparators = sort && sort.length ? sort : [{ property: "receivedAt", isAscending: false }];
-	return comparators.map((item) => {
+	const keys = comparators.flatMap((item): SQL[] => {
 		// RFC 8620 §5.5: isAscending defaults to true when omitted.
 		const direction = item.isAscending === false ? desc : asc;
 		switch (item.property) {
 			case "receivedAt":
 			case "sentAt":
-				return direction(messages.createdAt);
+				return [direction(messages.createdAt)];
 			case "subject":
-				return direction(messages.subject);
+				return [direction(messages.subject)];
 			case "from":
-				return direction(messages.fromAddr);
+				return [direction(messages.fromAddr)];
 			case "to":
-				return direction(messages.toAddr);
+				return [direction(messages.toAddr)];
 			case "size":
-				return direction(sql`length(coalesce(${messages.textBody}, '')) + length(coalesce(${messages.htmlBody}, ''))`);
+				return [direction(sql`length(coalesce(${messages.textBody}, '')) + length(coalesce(${messages.htmlBody}, ''))`)];
 			case "hasKeyword":
 			case "allInThreadHaveKeyword":
 			case "someInThreadHaveKeyword": {
 				const keyword = (item as Comparator & { keyword?: string }).keyword ?? KEYWORD_SEEN;
-				return direction(keyword === KEYWORD_FLAGGED ? messages.starred : messages.read);
+				// Only $seen and $flagged are stored. A keyword that is not stored (a client's $pinned, a tag) has the same value on
+				// every message, so it orders nothing: it must not fall back to the read flag, or unread mail sinks below read mail.
+				if (keyword !== KEYWORD_SEEN && keyword !== KEYWORD_FLAGGED) return [];
+				return [direction(keyword === KEYWORD_FLAGGED ? messages.starred : messages.read)];
 			}
 			default:
 				throw invalidArguments(`Cannot sort by ${item.property}`);
 		}
 	});
+	// Every key was a keyword that is not stored: fall back to newest first rather than an unordered page.
+	return keys.length ? keys : [desc(messages.createdAt)];
 }
 
 /**
