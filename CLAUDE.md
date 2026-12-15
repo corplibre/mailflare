@@ -211,7 +211,7 @@ Mailbox content authorization goes through `src/lib/mailboxes/access.ts` (`getMa
 
 ### Licensing gates branding
 
-Pro/Team keys are validated against Paymug (`src/lib/licenses/`); only a one-way key hash is stored. Without an active license the app falls back to the default name, icon, and favicon, and custom branding is unavailable. `getLicenseEntitlements` is the gate. Account management (any number of accounts) and shared mailboxes need no license in this fork; forwarding and branding do.
+Pro/Team keys are validated against Paymug (`src/lib/licenses/`); only a one-way key hash is stored. `getLicenseEntitlements` is the gate, and in this fork it opens everything: account management (any number of accounts), shared mailboxes, forwarding and custom branding need no license (operator decisions of 2026-12-15, #9, #10, #11 and the one that opened forwarding and branding).
 
 ### Self-update
 
