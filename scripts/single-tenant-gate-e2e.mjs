@@ -1,4 +1,5 @@
-// Checks what a single-tenant install without a key may do: shared mailboxes yes, the other licensed features no.
+// Checks what a single-tenant install without a key may do: more accounts and shared mailboxes yes,
+// forwarding and custom branding no.
 //
 //   npm run build
 //   node scripts/single-tenant-gate-e2e.mjs [tenant export directory]
@@ -57,8 +58,62 @@ try {
 
 	const { domains } = await (await call("/api/domains")).json();
 	const account = await call("/api/accounts", { username: "second", domainId: domains[0].id, password });
-	assert.equal(account.status, 403, await account.clone().text());
-	console.log("ok   it cannot add a second account");
+	assert.equal(account.status, 201, await account.clone().text());
+	console.log("ok   it can add a second account");
+
+	const adminCookie = cookie;
+	cookie = "";
+	const secondLogin = await call("/api/auth/login", { email: "second@single.test", password });
+	assert.equal(secondLogin.status, 200, await secondLogin.clone().text());
+	cookie = secondLogin.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+	const own = (await (await call("/api/mailboxes")).json()).mailboxes;
+	assert.deepEqual(own.map((box) => box.localPart), ["second"]);
+	console.log("ok   the second account signs in and sees only its own mailbox");
+
+	// Without DNS the domain stays pending, and mail for a pending domain is refused.
+	const activated = spawnSync("npx", ["wrangler", "d1", "execute", "DB", "--local", "-c", "wrangler.jsonc", "--persist-to", state, "--command", "UPDATE domains SET status = 'active', sending_provider = 'cloudflare', sending_enabled = 1"], { encoding: "utf8" });
+	assert.equal(activated.status, 0, activated.stderr);
+	const inbound = (to, subject) => fetch(`${origin}/cdn-cgi/handler/email?from=${encodeURIComponent("outside@example.net")}&to=${encodeURIComponent(to)}`, { method: "POST", body: `From: outside@example.net\r\nTo: ${to}\r\nSubject: ${subject}\r\nMessage-ID: <${subject}@example.net>\r\nDate: ${new Date().toUTCString()}\r\n\r\nhello\r\n` });
+	await inbound("second@single.test", "for-second");
+	await inbound("admin@single.test", "for-admin");
+	let mine = "";
+	for (let attempt = 0; attempt < 60 && !mine.includes("for-second"); attempt += 1) {
+		await new Promise((done) => setTimeout(done, 1000));
+		mine = await (await call("/api/messages?direction=inbound")).text();
+	}
+	assert.ok(mine.includes("for-second"), "inbound mail never appeared");
+	assert.ok(!mine.includes("for-admin"));
+	console.log("ok   it receives its own mail and not the administrator's");
+
+	const sent = await call("/api/send", { from: "second@single.test", to: ["admin@single.test"], subject: "from-second", text: "hi", mailboxId: own[0].id });
+	assert.ok(sent.status < 300, `${sent.status} ${await sent.text()}`);
+	console.log("ok   it sends from its own address");
+
+	const asAdmin = await call("/api/send", { from: "admin@single.test", to: ["outside@example.net"], subject: "spoof", text: "no", mailboxId: own[0].id });
+	assert.ok(asAdmin.status >= 400, "sent as the administrator");
+	console.log("ok   it cannot send as the administrator");
+
+	assert.equal((await call("/api/accounts")).status, 403);
+	console.log("ok   an ordinary account cannot manage accounts");
+
+	const forwarding = await call("/api/settings/forwarding", { forwardingEmail: "elsewhere@example.net" }, "PATCH");
+	cookie = adminCookie;
+	const adminForwarding = await call("/api/accounts");
+	assert.equal(adminForwarding.status, 200);
+	const { accounts, seats } = await adminForwarding.json();
+	assert.equal(seats.limit, null);
+	const secondId = accounts.find((item) => item.email === "second@single.test").id;
+	const forwarded = await call(`/api/accounts/${secondId}`, { name: "second", role: "user", disabled: false, canManageMailboxes: false, forwardingEmail: "elsewhere@example.net" }, "PATCH");
+	assert.equal(forwarded.status, 403, `${forwarded.status} ${await forwarded.text()}`);
+	assert.ok(forwarding.status >= 400, `own forwarding: ${forwarding.status}`);
+	console.log("ok   forwarding still needs a licence");
+
+	const branding = new FormData();
+	branding.set("appName", "Renamed");
+	const branded = await fetch(`${origin}/api/branding`, { method: "PUT", headers: { origin, cookie }, body: branding });
+	assert.ok(branded.status >= 400, `branding: ${branded.status}`);
+	assert.ok(!(await (await call("/api/branding")).text()).includes("Renamed"));
+	console.log("ok   custom branding still needs a licence");
 
 	const shared = await call("/api/mailboxes", { type: "shared", localPart: "team", domainId: domains[0].id, displayName: "Team" });
 	assert.equal(shared.status, 200, await shared.clone().text());

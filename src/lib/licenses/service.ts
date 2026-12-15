@@ -57,17 +57,17 @@ export async function getLicenseStatus(env: CloudflareEnv): Promise<LicenseStatu
 export async function getLicenseEntitlements(env: CloudflareEnv): Promise<LicenseEntitlements> {
 	try {
 		const status = await getLicenseStatus(env);
-		// Pro adds accounts up to its seat limit; Team is unlimited. Shared mailboxes need no licence in this fork.
+		// Adding accounts (no seat limit) and shared mailboxes need no licence in this fork. Forwarding and branding do.
 		return {
 			plan: status.plan,
 			canCustomizeBranding: status.active,
-			canManageAccounts: status.active,
+			canManageAccounts: true,
 			canShareMailboxes: true,
-			accountSeatLimit: status.seatLimit,
+			accountSeatLimit: null,
 			canForwardEmail: status.active,
 		};
 	} catch {
-		return { plan: "community", canCustomizeBranding: false, canManageAccounts: false, canShareMailboxes: true, accountSeatLimit: 0, canForwardEmail: false };
+		return { plan: "community", canCustomizeBranding: false, canManageAccounts: true, canShareMailboxes: true, accountSeatLimit: null, canForwardEmail: false };
 	}
 }
 
