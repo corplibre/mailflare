@@ -207,6 +207,34 @@ try {
 		assert.match(response.text, /Affero/);
 	});
 
+	await check("a tenant adds a user without a licence key, inside its own domains only", async () => {
+		const password = "Passw0rd-for-second-user-1";
+		const account = (domain) => as(a, "/api/accounts", { method: "POST", body: { username: "second", domainId: domain, password } });
+		const domain = (await as(a, "/api/domains")).json.domains[0];
+		const created = await account(domain.id);
+		assert.ok(created.status < 300, `${created.status} ${created.text}`);
+		const email = `second@${a.domain}`;
+		const login = await call(a.host, "/api/auth/login", { method: "POST", body: { email, password } });
+		assert.equal(login.status, 200, login.text);
+		const cookie = login.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
+		assert.equal((await deliver(email, "for-the-second-user")).status, 200);
+		let seen;
+		for (let attempt = 0; attempt < 40 && !seen?.includes("for-the-second-user"); attempt += 1) {
+			await sleep(500);
+			seen = (await call(a.host, "/api/messages?direction=inbound", { cookie })).text;
+		}
+		assert.ok(seen.includes("for-the-second-user"), seen);
+		assert.ok(!seen.includes("only-for-a"), "the second user reads the administrator's mail");
+		assert.notEqual((await call(a.host, "/api/accounts", { cookie })).status, 200, "a user must not manage accounts");
+		assert.notEqual((await call(b.host, "/api/auth/login", { method: "POST", body: { email, password } })).status, 200);
+		assert.ok(!(await as(b, "/api/accounts")).text.includes(email));
+		const shared = await as(a, "/api/mailboxes", { method: "POST", body: { type: "shared", localPart: "team", domainId: domain.id, displayName: "Team" } });
+		assert.ok(shared.status < 300, `${shared.status} ${shared.text}`);
+		const license = await as(a, "/api/licenses");
+		assert.equal(license.json.license.plan, "team", license.text);
+		assert.equal((await as(a, "/api/licenses/deactivate", { method: "POST" })).status, 403);
+	});
+
 	await check("mail for a domain no tenant holds is rejected", async () => {
 		const response = await deliver("someone@nobody.test", "for-nobody");
 		assert.notEqual(response.status, 200, response.text);

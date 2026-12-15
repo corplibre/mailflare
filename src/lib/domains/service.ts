@@ -55,7 +55,7 @@ export async function addDomainForUser(
 }> {
 	const db = getDb(env);
 	const normalizedHostname = normalizeHostname(hostname);
-	if (env.MAILFLARE_TENANT && !env.MAILFLARE_TENANT.domains.includes(normalizedHostname)) {
+	if (typeof env.MAILFLARE_TENANT === "object" && !env.MAILFLARE_TENANT.domains.includes(normalizedHostname)) {
 		throw new Error("This domain is not assigned to this workspace");
 	}
 	const [claimedHostname] = await db.select({ id: domains.id, userId: domains.userId }).from(domains).where(eq(domains.hostname, normalizedHostname)).limit(1);

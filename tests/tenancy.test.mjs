@@ -10,7 +10,7 @@ const outDir = mkdtempSync(join(root, "tests", ".tmp-tenancy-"));
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
 await build({
-	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts"), storage: join(root, "src/lib/tenancy/storage.ts") },
+	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts"), storage: join(root, "src/lib/tenancy/storage.ts"), licence: join(root, "tests", "tenancy-licence-entry.ts") },
 	outdir: outDir,
 	outExtension: { ".js": ".mjs" },
 	bundle: true,
@@ -91,7 +91,7 @@ test("queue messages and realtime objects carry their tenant", async () => {
 
 test("operator-owned routes are closed however the path is written", () => {
 	const answer = (path) => managedRouteResponse(new Request(`https://one.example.com${path}`))?.status;
-	for (const path of ["/api/backups", "/api/backups/restore", "/api/%62ackups", "/API/Backups", "//api//backups", "/api/setup/status", "/api/auth/register", "/api/seed", "/api/admin/update", "/api/backups.rsc", "/api/setup.rsc", "/api/seed%2Ersc", "/api/admin/migrations.rsc/"]) assert.equal(answer(path), 403, path);
+	for (const path of ["/api/backups", "/api/backups/restore", "/api/%62ackups", "/API/Backups", "//api//backups", "/api/setup/status", "/api/auth/register", "/api/seed", "/api/admin/update", "/api/backups.rsc", "/api/setup.rsc", "/api/seed%2Ersc", "/api/admin/migrations.rsc/", "/api/licenses/activate", "/api/licenses/deactivate"]) assert.equal(answer(path), 403, path);
 	for (const path of ["/setup", "/register", "/backups", "/backups.rsc"]) assert.equal(answer(path), 302, path);
 	for (const path of ["/api/messages", "/api/licenses", "/api/backups-list", "/inbox"]) assert.equal(answer(path), undefined, path);
 	assert.equal(answer("/api/%ZZ"), 400);
@@ -149,4 +149,16 @@ test("a suspended tenant's queued work is sent again later, not retried into the
 	await holdMessage(queues, "mailflare-tenants-agent", message);
 	await holdMessage(queues, "something-else", message);
 	assert.deepEqual(log, [["inbound", { id: 1 }, 3600], "ack", ["retry", 300], ["retry", 300]]);
+});
+
+test("licensed features come without a key only while a tenant is being served", async () => {
+	const { isTenantDeployment, runWithTenantEnv } = await load("licence");
+	assert.equal(isTenantDeployment(), false);
+	// A single-tenant install has no tenant context, whatever its env holds.
+	process.env.MAILFLARE_TENANT = "forged";
+	assert.equal(isTenantDeployment(), false);
+	delete process.env.MAILFLARE_TENANT;
+	assert.equal(runWithTenantEnv({}, isTenantDeployment), false);
+	assert.equal(runWithTenantEnv({ MAILFLARE_TENANT: { id: "t" } }, isTenantDeployment), true);
+	assert.equal(isTenantDeployment(), false);
 });
