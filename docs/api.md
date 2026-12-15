@@ -168,7 +168,7 @@ The primary admin's first personal mailbox can only be moved. Large removals tak
 
 ## Account and mailbox management
 
-Accounts need a Pro or Team license; shared mailboxes need Team. A key reaches only accounts its owner created, and mailboxes of those accounts or the admin.
+Accounts need a Pro or Team license; shared mailboxes need none. A key reaches only accounts its owner created, and mailboxes of those accounts or the admin.
 
 | Scope | Route | Purpose |
 | --- | --- | --- |
