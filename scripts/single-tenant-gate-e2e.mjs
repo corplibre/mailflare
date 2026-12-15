@@ -1,4 +1,4 @@
-// Checks that the licence gate still holds on a single-tenant install (the multi-tenant one turns it off).
+// Checks what a single-tenant install without a key may do: shared mailboxes yes, the other licensed features no.
 //
 //   npm run build
 //   node scripts/single-tenant-gate-e2e.mjs [tenant export directory]
@@ -61,8 +61,8 @@ try {
 	console.log("ok   it cannot add a second account");
 
 	const shared = await call("/api/mailboxes", { type: "shared", localPart: "team", domainId: domains[0].id, displayName: "Team" });
-	assert.equal(shared.status, 403, await shared.clone().text());
-	console.log("ok   it cannot create a shared mailbox");
+	assert.equal(shared.status, 200, await shared.clone().text());
+	console.log("ok   it can create a shared mailbox");
 
 	const activation = await call("/api/licenses/activate", {});
 	assert.ok(![403, 404].includes(activation.status), `activation is closed: ${activation.status}`);
