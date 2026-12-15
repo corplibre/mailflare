@@ -1,7 +1,7 @@
 import { openDatabaseFromExecutor } from "@/db/external";
 import { tenantExecutor } from "./executor";
 import { scopeBucket, scopeEmail, scopeNamespace, scopeQueue, scopeRateLimiter } from "./scope";
-import { addStorageBytes, hasStorageRoom, StorageFullError } from "./storage";
+import { addStorageBytes, hasStorageRoom, recordPendingPart, settlePendingParts, StorageFullError } from "./storage";
 import type { Tenant } from "./types";
 import type { TenantDb } from "./tenant-db";
 
@@ -16,6 +16,8 @@ export type PlatformEnv = Partial<CloudflareEnv> & {
 	SHARED_EMAIL?: SendEmail;
 	OPERATOR_HOST?: string;
 	OPERATOR_TOKEN?: string;
+	/** Seconds a suspended tenant's queued work waits between looks; the default is an hour. Tests shorten it. */
+	HELD_DELAY_SECONDS?: string;
 };
 
 /** Platform bindings and values every tenant may use. Anything not listed here or below stays out of a tenant's env. */
@@ -51,7 +53,7 @@ async function reserveRecipients(control: D1Database, tenant: Tenant, recipients
  * `enforceStorage: false` is for work already accepted (received mail, queued jobs): refusing its writes
  * would lose it, so they are counted and never refused.
  */
-export function tenantEnv(platform: PlatformEnv, tenant: Tenant, { enforceStorage = true } = {}): CloudflareEnv {
+export function tenantEnv(platform: PlatformEnv, tenant: Tenant, { enforceStorage = true, streamBytes = 0 } = {}): CloudflareEnv {
 	const source = platform as unknown as Record<string, unknown>;
 	const env: Record<string, unknown> = {};
 	for (const key of PLATFORM_KEYS) if (source[key] !== undefined) env[key] = source[key];
@@ -64,7 +66,9 @@ export function tenantEnv(platform: PlatformEnv, tenant: Tenant, { enforceStorag
 			if (enforceStorage && !(await hasStorageRoom(platform.CONTROL, tenant, incoming))) throw new StorageFullError();
 		},
 		add: (bytes) => addStorageBytes(platform.CONTROL, tenant.id, bytes),
-	});
+		part: (uploadId, part, bytes) => recordPendingPart(platform.CONTROL, tenant.id, uploadId, part, bytes),
+		settle: (uploadId) => settlePendingParts(platform.CONTROL, tenant.id, uploadId),
+	}, streamBytes);
 	for (const name of RATE_LIMITERS) {
 		const limiter = platform[name];
 		if (limiter) env[name] = scopeRateLimiter(limiter, tenant.id);

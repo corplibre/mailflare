@@ -103,7 +103,10 @@ test("a write that does not fit is refused before it reaches the bucket, and wha
 	const quota = {
 		require: async (incoming) => { if (used >= 10 || used + incoming > 10) throw new Error("full"); },
 		add: async (bytes) => { used += bytes; },
+		part: async (uploadId, part, bytes) => { pending.set(`${uploadId}/${part}`, bytes); used += bytes; },
+		settle: async () => { for (const bytes of pending.values()) used -= bytes; pending.clear(); },
 	};
+	const pending = new Map();
 	const upload = { key: "t/one/big", uploadId: "u", uploadPart: async () => ({ partNumber: 1 }), complete: async () => ({ key: "t/one/big", size: 4 }), abort: async () => undefined };
 	const bucket = scopeBucket({
 		put: async (key, value) => (stored.push(key), { key, size: value.length }),
@@ -118,9 +121,14 @@ test("a write that does not fit is refused before it reaches the bucket, and wha
 	const started = await bucket.createMultipartUpload("big");
 	assert.equal(started.key, "big");
 	await assert.rejects(started.uploadPart(1, new Uint8Array(5)), /full/);
-	await started.uploadPart(1, new Uint8Array(4));
+	await started.uploadPart(1, new Uint8Array(3));
+	assert.equal(used, 9, "a part counts before the upload completes");
+	// A stream has no length of its own; the request's Content-Length stands for it.
+	const streamed = scopeBucket({ resumeMultipartUpload: () => upload }, "t/one/", quota, 2);
+	await assert.rejects(streamed.resumeMultipartUpload("big", "u").uploadPart(2, new ReadableStream()), /full/);
 	assert.equal((await bucket.resumeMultipartUpload("big", "u").complete([])).key, "big");
 	assert.equal(used, 10);
+	assert.equal(pending.size, 0);
 	await assert.rejects(bucket.put("empty", ""), /full/);
 	await assert.rejects(bucket.createMultipartUpload("more"), /full/);
 });
@@ -161,4 +169,40 @@ test("licensed features come without a key only while a tenant is being served",
 	assert.equal(runWithTenantEnv({}, isTenantDeployment), false);
 	assert.equal(runWithTenantEnv({ MAILFLARE_TENANT: { id: "t" } }, isTenantDeployment), true);
 	assert.equal(isTenantDeployment(), false);
+});
+
+test("a sender cannot switch a tenant's forwarding off by forging the loop-guard marker", async () => {
+	const { forwardedMarker, isForwardedMarkerValid, runWithTenantEnv } = await load("licence");
+	const headers = { "message-id": "<m@outside.test>", from: "sender@outside.test" };
+	const workspace = () => {
+		let secret;
+		return {
+			MAILFLARE_TENANT: { id: "t" },
+			BUCKET: { get: async () => (secret ? { text: async () => secret } : null), put: async (_key, value) => { secret = value; } },
+		};
+	};
+	const [one, two] = [workspace(), workspace()];
+	await runWithTenantEnv(one, async () => {
+		assert.equal(await isForwardedMarkerValid(one, "1", headers), false);
+		const marker = await forwardedMarker(one, headers);
+		assert.equal(await isForwardedMarkerValid(one, marker, headers), true);
+		await runWithTenantEnv(two, async () => assert.equal(await isForwardedMarkerValid(two, marker, headers), false));
+	});
+	// A single-tenant install with no secret configured behaves as before.
+	assert.equal(await forwardedMarker({}, headers), "1");
+});
+
+test("held raw mail is written again before the orphan sweep could take it", async () => {
+	const { refreshHeldRaw } = await load("storage");
+	const day = 24 * 60 * 60_000;
+	const written = [];
+	const bucket = (age) => ({
+		head: async () => ({ uploaded: new Date(100 * day - age) }),
+		get: async () => ({ body: "raw" }),
+		put: async (key) => written.push(key),
+	});
+	await refreshHeldRaw(bucket(day), "one", { rawR2Key: "inbound/a.eml" }, 100 * day);
+	await refreshHeldRaw(bucket(8 * day), "one", { rawR2Key: "inbound/a.eml" }, 100 * day);
+	await refreshHeldRaw(bucket(8 * day), "one", { type: "outbound" }, 100 * day);
+	assert.deepEqual(written, ["t/one/inbound/a.eml"]);
 });

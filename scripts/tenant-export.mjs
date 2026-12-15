@@ -2,7 +2,7 @@
 //
 //   OPERATOR_URL=https://operator.example.com OPERATOR_TOKEN=… node scripts/tenant-export.mjs <tenant id> <empty directory>
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -23,10 +23,14 @@ async function get(path) {
 
 async function save(path, file) {
 	await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-	await pipeline(Readable.fromWeb((await get(path)).body), createWriteStream(file, { flags: "wx", mode: 0o600 }));
+	const response = await get(path);
+	await pipeline(Readable.fromWeb(response.body), createWriteStream(file, { flags: "wx", mode: 0o600 }));
+	return response.headers.get("content-type");
 }
 
 await save("/database", resolve(directory, "database.json"));
+// The content type of each file, which the directory cannot hold.
+const types = {};
 let count = 0;
 let cursor = "";
 do {
@@ -34,9 +38,10 @@ do {
 	for (const { key } of page.files) {
 		const file = resolve(directory, "files", key);
 		if (!file.startsWith(resolve(directory, "files") + sep)) throw new Error(`Refusing to write outside the directory: ${key}`);
-		await save(`/files/${encodeURIComponent(key)}`, file);
+		types[key] = await save(`/files/${encodeURIComponent(key)}`, file);
 		count += 1;
 	}
 	cursor = page.cursor;
 } while (cursor);
+await writeFile(resolve(directory, "files.json"), JSON.stringify(types), { flag: "wx", mode: 0o600 });
 console.log(`Saved the database and ${count} files to ${directory}`);

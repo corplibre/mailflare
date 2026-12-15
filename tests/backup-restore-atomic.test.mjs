@@ -43,7 +43,8 @@ function d1(sqlite) {
 			sqlite.exec("BEGIN");
 			try {
 				const results = [];
-				for (const statement of statements) results.push(await statement.run());
+				// As on D1, a SELECT in a batch returns its rows.
+				for (const statement of statements) results.push(await (/^\s*select/i.test(statement.sql) ? statement.all() : statement.run()));
 				sqlite.exec("COMMIT");
 				return results;
 			} catch (error) {

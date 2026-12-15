@@ -6,11 +6,12 @@
 //
 // Runs `wrangler dev` with throwaway local storage. Nothing is deployed and no remote binding is used.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { promisify } from "node:util";
 import WebSocket from "ws";
 
 const PORT = Number(process.env.TENANT_E2E_PORT ?? 8791);
@@ -28,7 +29,7 @@ writeFileSync(built, JSON.stringify(config));
 const migrated = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "CONTROL", "--local", "-c", "wrangler.tenant.jsonc", "--persist-to", state], { encoding: "utf8", env: { ...process.env, CI: "1" } });
 assert.equal(migrated.status, 0, migrated.stderr);
 
-const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost", "--var", "HELD_DELAY_SECONDS:3"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (chunk) => { log += chunk; });
 server.stderr.on("data", (chunk) => { log += chunk; });
@@ -316,6 +317,21 @@ try {
 		for (const tenant of (await operator("/tenants")).json.tenants) assert.ok(tenant.storageBytes > 0, JSON.stringify(tenant));
 	});
 
+	await check("the parts of an unfinished upload count against the tenant that sent them", async () => {
+		const usage = async (tenant) => (await operator("/tenants")).json.tenants.find((row) => row.id === tenant.id).storageBytes;
+		const [beforeA, beforeB] = [await usage(a), await usage(b)];
+		const size = 6 * 1024 * 1024;
+		const started = await as(a, "/api/drive/upload", { method: "POST", body: { name: "big.bin", size, contentType: "application/octet-stream" } });
+		assert.equal(started.status, 200, started.text);
+		const part = "x".repeat(Math.min(started.json.partSize, size));
+		const sent = await as(a, `/api/drive/upload/${started.json.id}?part=1`, { method: "PUT", body: part, headers: { "content-type": "application/octet-stream" } });
+		assert.equal(sent.status, 200, sent.text);
+		assert.ok((await usage(a)) - beforeA >= part.length, "the part was not counted");
+		assert.equal(await usage(b), beforeB);
+		assert.equal((await as(a, `/api/drive/upload/${started.json.id}`, { method: "DELETE" })).status, 200);
+		assert.ok((await usage(a)) - beforeA < part.length, "an abandoned part is still counted");
+	});
+
 	await check("the operator can export one tenant, and only the operator", async () => {
 		const fetchExport = (path, headers) => call("operator.localhost", `/tenants/${a.id}${path}`, { headers, origin: false });
 		const bearer = { authorization: `Bearer ${TOKEN}` };
@@ -331,6 +347,109 @@ try {
 		const one = await fetchExport(`/files/${encodeURIComponent(files.json.files[0].key)}`, bearer);
 		assert.equal(one.status, 200);
 		assert.equal((await fetchExport(`/files/${encodeURIComponent(`../${b.id}/x`)}`, bearer)).status, 404);
+	});
+
+	const multipart = (fields) => {
+		const boundary = "e2e-boundary";
+		const body = Object.entries(fields).map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`).join("") + `--${boundary}--\r\n`;
+		return { body, headers: { "content-type": `multipart/form-data; boundary=${boundary}` } };
+	};
+	const setStatus = async (tenant, status) => assert.equal((await operator(`/tenants/${tenant.id}`, { method: "PATCH", body: { status } })).status, 200);
+
+	await check("one tenant's branding does not show on another", async () => {
+		// Read both first, so anything cached from before the change would show.
+		for (const tenant of [a, b]) await call(tenant.host, "/api/branding");
+		const saved = await as(a, "/api/branding", { method: "PUT", ...multipart({ appName: "Only A Mail" }) });
+		assert.equal(saved.status, 200, saved.text);
+		assert.equal((await call(a.host, "/api/branding")).json.appName, "Only A Mail");
+		assert.equal((await call(b.host, "/api/branding")).json.appName, "Mailflare");
+		assert.ok(!(await call(b.host, "/login")).text.includes("Only A Mail"));
+	});
+
+	await check("work queued before a suspension is held, then done, without touching the other tenant", async () => {
+		const send = async (tenant, subject) => {
+			const mailbox = (await as(tenant, "/api/mailboxes")).json.mailboxes.find((box) => box.type !== "shared");
+			const sent = await as(tenant, "/api/send", { method: "POST", body: { from: tenant.email, to: ["someone@outside.test"], subject, text: "hello", mailboxId: mailbox.id, undoSend: true } });
+			assert.ok(sent.status < 300, `${sent.status} ${sent.text}`);
+		};
+		const outbound = async (tenant, subject) => (await as(tenant, "/api/messages?direction=outbound")).json?.messages?.find((message) => message.subject === subject);
+		const waitSent = async (tenant, subject) => {
+			let row;
+			for (let attempt = 0; attempt < 60 && row?.status !== "sent"; attempt += 1) {
+				await sleep(500);
+				row = await outbound(tenant, subject);
+			}
+			assert.equal(row?.status, "sent", `${subject}: ${JSON.stringify(row ?? null)}`);
+		};
+		await send(b, "held-while-suspended");
+		await setStatus(b, "suspended");
+		await send(a, "sent-meanwhile");
+		await waitSent(a, "sent-meanwhile");
+		// Well past the undo window and several holding periods.
+		await sleep(10_000);
+		await setStatus(b, "active");
+		assert.notEqual((await outbound(b, "held-while-suspended"))?.status, "sent", "it was sent while the tenant was suspended");
+		await waitSent(b, "held-while-suspended");
+		assert.ok(!(await outbound(a, "held-while-suspended")));
+	});
+
+	await check("an export imported into a new tenant matches, and cannot claim another's domain", async () => {
+		const work = mkdtempSync(join(tmpdir(), "tenant-roundtrip-"));
+		const script = (name, id, directory) =>
+			promisify(execFile)("node", [`scripts/${name}.mjs`, id, directory], { env: { ...process.env, OPERATOR_URL: `http://operator.localhost:${PORT}`, OPERATOR_TOKEN: TOKEN } });
+		const load = (directory) => {
+			const { tables } = JSON.parse(readFileSync(join(directory, "database.json"), "utf8"));
+			const root = join(directory, "files");
+			const files = Object.fromEntries(readdirSync(root, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+				.map((entry) => [relative(root, join(entry.parentPath, entry.name)), readFileSync(join(entry.parentPath, entry.name)).toString("base64")])
+				.filter(([key]) => !/^(backups|spam-cache)\//.test(key)));
+			return { tables, files, types: JSON.parse(readFileSync(join(directory, "files.json"), "utf8")) };
+		};
+		try {
+			const before = join(work, "before");
+			await script("tenant-export", a.id, before);
+			const original = load(before);
+			assert.ok(Object.keys(original.files).length > 0, "there are no files to carry");
+
+			const bBefore = (await as(b, "/api/messages?direction=inbound")).text;
+			await setStatus(b, "suspended");
+			const refused = await script("tenant-import", b.id, before).then(() => "imported", (error) => error.stderr);
+			assert.match(refused, /409/);
+			await setStatus(b, "active");
+			assert.equal((await as(b, "/api/messages?direction=inbound")).text, bBefore);
+			await assert.rejects(script("tenant-import", b.id, before), /Suspend the tenant/);
+
+			await setStatus(a, "suspended");
+			assert.equal((await operator(`/tenants/${a.id}`, { method: "DELETE" })).status, 200);
+			const created = await operator("/tenants", { method: "POST", body: { host: a.host, name: "Tenant a restored", domains: [a.domain], adminEmail: a.email, adminPassword: "Another-passw0rd-123" } });
+			assert.equal(created.status, 201, created.text);
+			a.id = created.json.id;
+			await setStatus(a, "suspended");
+			await script("tenant-import", a.id, before);
+			const after = join(work, "after");
+			await script("tenant-export", a.id, after);
+			const restored = load(after);
+			for (const table of Object.keys(original.tables)) assert.deepEqual(restored.tables[table], original.tables[table], `table ${table}`);
+			assert.deepEqual(restored.files, original.files);
+			for (const key of Object.keys(original.files)) assert.equal(restored.types[key], original.types[key], `type of ${key}`);
+
+			await setStatus(a, "active");
+			const login = await call(a.host, "/api/auth/login", { method: "POST", body: { email: a.email, password: a.password } });
+			assert.equal(login.status, 200, `the exported password no longer works: ${login.text}`);
+			a.cookie = login.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
+			assert.ok((await inbox(a)).some((message) => message.id === a.messageId));
+			if (process.env.TENANT_E2E_KEEP_EXPORT) cpSync(before, process.env.TENANT_E2E_KEEP_EXPORT, { recursive: true });
+		} finally {
+			rmSync(work, { recursive: true, force: true });
+		}
+	});
+
+	await check("spending one tenant's sign-in budget leaves the other's", async () => {
+		const attempt = (tenant, password) => call(tenant.host, "/api/auth/login", { method: "POST", body: { email: tenant.email, password } });
+		let status;
+		for (let count = 0; count < 40 && status !== 429; count += 1) status = (await attempt(a, "wrong-password-123")).status;
+		assert.equal(status, 429, "the limit was never reached");
+		assert.equal((await attempt(b, b.password)).status, 200);
 	});
 
 	await check("a suspended tenant is closed and the other is not", async () => {

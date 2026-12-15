@@ -4,12 +4,17 @@ import { users } from "@/db/schema";
 import { getEmailAddress } from "@/lib/email/address";
 import { resolveInboundAddress } from "@/lib/email/routing";
 import { getLicenseEntitlements } from "@/lib/licenses/service";
+import { getServerSecret } from "@/lib/security/server-secret";
+import { isTenantDeployment } from "@/lib/tenancy/licence";
 
 export const MAILFLARE_FORWARDED_HEADER = "X-Mailflare-Forwarded";
 
-/** Server-only secrets the loop-guard marker can be keyed with, in order of preference. */
-function markerSecret(env: CloudflareEnv): string | null {
-	return env.CF_TOKEN || env.CF_API_KEY || env.INBOUND_WEBHOOK_SECRET || null;
+/**
+ * Server-only secrets the loop-guard marker can be keyed with, in order of preference. A tenant is configured
+ * with none of them, and an unsigned marker would let any sender switch forwarding off, so it uses its own.
+ */
+async function markerSecret(env: CloudflareEnv): Promise<string | null> {
+	return env.CF_TOKEN || env.CF_API_KEY || env.INBOUND_WEBHOOK_SECRET || (isTenantDeployment() ? await getServerSecret(env) : null);
 }
 
 async function markerMac(secret: string, message: string): Promise<string> {
@@ -31,13 +36,13 @@ function markerSubject(headers: Record<string, string>): string {
  * or an outside server is still recognised. Without any server secret it falls back to the unsigned "1".
  */
 export async function forwardedMarker(env: CloudflareEnv, headers: Record<string, string>): Promise<string> {
-	const secret = markerSecret(env);
+	const secret = await markerSecret(env);
 	return secret ? `v2.${await markerMac(secret, markerSubject(headers))}` : "1";
 }
 
 export async function isForwardedMarkerValid(env: CloudflareEnv, value: string | null | undefined, headers: Record<string, string>): Promise<boolean> {
 	if (!value) return false;
-	const secret = markerSecret(env);
+	const secret = await markerSecret(env);
 	if (!secret) return value === "1";
 	const expected = await forwardedMarker(env, headers);
 	if (value.length !== expected.length) return false;
