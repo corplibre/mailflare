@@ -5,6 +5,7 @@ import { deleteEmailRoutingRuleForAddress, ensureEmailRoutingRuleToWorker, type 
 import { normalizeRecipientLocalPart, parseRecipientAddress } from "@/lib/email/recipient-address";
 import type { MailboxDomainAddressInput } from "./domain-addresses-types";
 import type { CfEmailRoutingRuleChange } from "@/lib/cloudflare-api.types";
+import { deleteManualZoneRule, ensureManualZoneRule, isManualZoneId } from "./manual-zone-routing";
 
 export async function getMailboxAliasAddresses(
 	db: AppDatabase,
@@ -161,7 +162,9 @@ export async function ensureMailboxDomainRouting(
 			const hostname = address.slice(address.lastIndexOf("@") + 1);
 			const domain = domainsByHostname.get(hostname);
 			// Worker routes only matter when Cloudflare is what receives this domain's mail.
-			if (domain && domain.receivingProvider === "cloudflare") await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes, ruleCache);
+			if (!domain || domain.receivingProvider !== "cloudflare") return;
+			if (isManualZoneId(domain.zoneId)) await ensureManualZoneRule(env, hostname, address, ruleCache);
+			else await ensureEmailRoutingRuleToWorker(env, domain.zoneId, address, changes, ruleCache);
 		}),
 	);
 	const failure = results.find((result) => result.status === "rejected");
@@ -193,7 +196,9 @@ export async function removeMailboxDomainRouting(
 		addresses.map(async (address) => {
 			const hostname = address.slice(address.lastIndexOf("@") + 1);
 			const domain = domainsByHostname.get(hostname);
-			if (domain) await deleteEmailRoutingRuleForAddress(env, domain.zoneId, address);
+			if (!domain) return;
+			if (isManualZoneId(domain.zoneId)) await deleteManualZoneRule(env, hostname, address);
+			else await deleteEmailRoutingRuleForAddress(env, domain.zoneId, address);
 		}),
 	);
 }
