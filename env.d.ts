@@ -72,6 +72,13 @@ interface CloudflareEnv {
 	CF_TOKEN?: string;
 	/** Deployed Worker name Email Routing rules target; defaults to "mailflare". */
 	CF_EMAIL_WORKER_NAME?: string;
+	/**
+	 * Email Routing rules for addresses on manually managed domains (zone "manual"), created and removed with the
+	 * mailbox. A token limited to Email Routing edit on one zone, that zone's id and its name; all three, or off.
+	 */
+	EMAIL_ROUTING_TOKEN?: string;
+	EMAIL_ROUTING_ZONE_ID?: string;
+	EMAIL_ROUTING_ZONE_NAME?: string;
 	CF_API_KEY?: string;
 	CF_EMAIL?: string;
 	TURNSTILE_SECRET_KEY?: string;

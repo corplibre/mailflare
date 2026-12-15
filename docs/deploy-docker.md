@@ -162,6 +162,7 @@ Migrations run at startup. If one fails, the container exits; see the logs. To r
 | `TRUST_PROXY` | unset | `1` trusts `X-Forwarded-For` and `X-Forwarded-Proto` from your proxy. Without `APP_URL`, the same-origin check uses `Host` plus that scheme. |
 | `MAX_HTTP_HEADER_SIZE` | `65536` | Largest request headers in bytes (minimum 16384). The email relay needs room for long header chains; too small gives error 431. |
 | `CF_EMAIL_WORKER_NAME` | `mailflare` | Worker that new Email Routing rules target. If you change it, recreate rules that target `mailflare`. |
+| `EMAIL_ROUTING_TOKEN`, `EMAIL_ROUTING_ZONE_ID`, `EMAIL_ROUTING_ZONE_NAME` | unset | For domains whose DNS you manage by hand (zone `manual`): create and delete the Email Routing rule of each address with its mailbox. Set all three: a token that can only edit Email Routing on one zone, that zone's id and its name. Only addresses under that zone are touched; a Cloudflare failure is logged and never fails the mailbox change. Unset, the log says the automation is off. |
 | `TURNSTILE_SECRET_KEY` | unset | Bot protection on login and reset forms (needs `NEXT_PUBLIC_TURNSTILE_SITE_KEY` at build time) |
 
 ### Database and storage

@@ -99,6 +99,8 @@ Consequence: `CF_EMAIL_WORKER_NAME` (default `mailflare`), the deployed Worker `
 
 Auth is `CF_TOKEN` (preferred) or the legacy `CF_EMAIL` + `CF_API_KEY` pair.
 
+A domain recorded with the `manual` zone is skipped by every Cloudflare call, which leaves Email Routing rules to the operator. `EMAIL_ROUTING_TOKEN` + `EMAIL_ROUTING_ZONE_ID` + `EMAIL_ROUTING_ZONE_NAME` (all three, `src/lib/mailboxes/manual-zone-routing.ts`) opt such a domain's addresses under that one zone into rule creation and deletion with the mailbox, using that token instead of `CF_TOKEN`/`CF_API_KEY`; failures are logged and swallowed, and the default stays the no-op.
+
 ### The database is D1 unless `DATABASE_URL` says otherwise
 
 `docs/databases.md` is the user-facing reference; this is how it works.
