@@ -28,10 +28,9 @@ Needs a Workers Paid plan account. Set `CLOUDFLARE_ACCOUNT_ID` so Wrangler canno
    npx wrangler r2 bucket create mailflare-tenants
    for q in inbound inbound-dlq outbound agent; do npx wrangler queues create mailflare-tenants-$q; done
    ```
-3. `npx wrangler d1 migrations apply CONTROL --remote -c wrangler.tenant.jsonc`
-4. `node scripts/deploy-tenants.mjs` (it refuses code that is not committed and pushed; see Source offer).
-5. `npx wrangler secret put OPERATOR_TOKEN -c wrangler.tenant.jsonc` (32 characters or more).
-6. Route the operator host and each tenant host to the Worker.
+3. `node scripts/deploy-tenants.mjs` (it applies the control database migrations and refuses code that is not committed and pushed; see Source offer).
+4. `npx wrangler secret put OPERATOR_TOKEN -c wrangler.tenant.jsonc` (32 characters or more).
+5. Route the operator host and each tenant host to the Worker.
 
 ## Add a tenant
 
@@ -57,11 +56,17 @@ The administrator, its domain and mailbox are created on the tenant's first requ
 
 A change reaches every isolate within 15 seconds.
 
-The storage total grows with each write and is recomputed from a scan about hourly (every five minutes when the tenant is near its limit), so deleted files free room after the next scan. Mail and jobs already accepted are always stored, so these, database growth and one upload can take a tenant past its limit.
+The storage total grows with each write and is recomputed from a scan about hourly (every five minutes when the tenant is near its limit), so deleted files free room after the next scan. Parts of unfinished uploads count at once and stop counting after 7 days, when R2 discards them. Mail already accepted (including by Resend or SES) and queued jobs are always stored, so these and database growth can take a tenant past its limit.
 
 ## Suspension
 
 A suspended tenant's hosts answer `503` and its scheduled jobs do not run. New inbound mail is refused with a temporary error. Work already queued is sent back to the queue every hour until the tenant is active again, so it is not lost, and queued outbound mail goes out on resumption.
+
+A suspension longer than the queues keep a message (Cloudflare's retention) has not been tested.
+
+## Forwarding
+
+Forwarded mail goes through Email Routing, so it is not counted in `DAILY_RECIPIENT_LIMIT`, and destination addresses must be verified by the operator. Cloudflare verifies them per account, so an address verified for one tenant is accepted for all.
 
 ## Export
 
@@ -69,7 +74,15 @@ A suspended tenant's hosts answer `503` and its scheduled jobs do not run. New i
 OPERATOR_URL=https://<operator host> OPERATOR_TOKEN=… node scripts/tenant-export.mjs <tenant id> <empty directory>
 ```
 
-It saves `database.json` (every table, in the format of the app's backup restore) and every file under `files/`. The copy holds password and API key hashes and sessions, so protect it accordingly. It works for suspended tenants. Loading an export into a single-tenant install has not been tested. Cloudflare also keeps point-in-time history of each Durable Object database; no operator command for it exists yet.
+It saves `database.json` (every table, in the format of the app's backup restore) and every file under `files/`. The copy holds password and API key hashes and sessions, so protect it accordingly. It works for suspended tenants. The copy of the database left in the bucket is deleted by the next storage scan after an hour.
+
+## Import
+
+```
+OPERATOR_URL=https://<operator host> OPERATOR_TOKEN=… node scripts/tenant-import.mjs <tenant id> <export directory>
+```
+
+The target must be suspended and hold every mail domain the export names. The files are copied, then the database is **replaced**. A file or a database over the Workers request size limit (100 MB on most plans) cannot be imported this way, and a very large database may exceed the Worker's memory. `database.json` can also be restored into a single-tenant install under **Backups**; copy `files/` into its bucket yourself. Cloudflare also keeps point-in-time history of each Durable Object database; no operator command for it exists yet.
 
 ## Source offer (AGPL-3.0)
 
@@ -81,7 +94,7 @@ A tenant needs no licence key: every licensed feature (more accounts with no sea
 
 ## Not covered
 
-- Backup and restore are closed to tenants, and there is no command to import an export back.
+- Backup and restore are closed to tenants; the operator exports and imports.
 - Scheduled jobs and storage scans run tenant by tenant in one invocation; watch this as the number of tenants grows.
 - A request already in flight on another isolate can recreate an empty database for a just-deleted tenant. Tenant ids are never reused.
 

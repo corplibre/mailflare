@@ -15,7 +15,7 @@ import { managedRouteResponse } from "./src/lib/tenancy/managed";
 import { handleOperatorRequest } from "./src/lib/tenancy/operator";
 import { ensureTenantAdmin } from "./src/lib/tenancy/provision";
 import { holdMessage, TENANT_HEADER, TENANT_QUEUE_FIELD } from "./src/lib/tenancy/scope";
-import { hasStorageRoom, refreshStorageUsage } from "./src/lib/tenancy/storage";
+import { hasStorageRoom, refreshHeldRaw, refreshStorageUsage } from "./src/lib/tenancy/storage";
 import type { Tenant } from "./src/lib/tenancy/types";
 export { TenantDb } from "./src/lib/tenancy/tenant-db";
 
@@ -72,7 +72,9 @@ export default {
 		if ((request.method === "POST" || request.method === "PUT") && UPLOAD_PATHS.test(new URL(request.url).pathname) && !(await hasStorageRoom(platform.CONTROL, tenant))) {
 			return Response.json({ error: "This workspace's storage is full" }, { status: 507 });
 		}
-		const env = tenantEnv(platform, tenant);
+		// Resend and SES have already accepted what their webhooks deliver, so it is stored like any accepted mail.
+		const enforceStorage = !new URL(request.url).pathname.startsWith("/api/inbound/");
+		const env = tenantEnv(platform, tenant, { enforceStorage, streamBytes: Number(request.headers.get("content-length")) || 0 });
 		return runWithTenantEnv(env, async () => {
 			await ensureTenantAdmin(env, tenant);
 			return worker.fetch(request, env, ctx);
@@ -105,7 +107,10 @@ export default {
 			if (!tenant || tenant.status === "deleting") { for (const message of messages) message.ack(); continue; }
 			if (tenant.status !== "active") {
 				const queues = { inbound: platform.INBOUND_QUEUE as Queue, outbound: platform.OUTBOUND_QUEUE as Queue, agent: platform.AGENT_QUEUE as Queue };
-				for (const message of messages) await holdMessage(queues, batch.queue, message);
+				for (const message of messages) {
+					await refreshHeldRaw(platform.SHARED_BUCKET, id, message.body);
+					await holdMessage(queues, batch.queue, message, Number(platform.HELD_DELAY_SECONDS) || undefined);
+				}
 				continue;
 			}
 			const env = tenantEnv(platform, tenant, { enforceStorage: false });

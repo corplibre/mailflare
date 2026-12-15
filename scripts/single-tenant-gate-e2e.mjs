@@ -1,7 +1,9 @@
 // Checks that the licence gate still holds on a single-tenant install (the multi-tenant one turns it off).
 //
 //   npm run build
-//   node scripts/single-tenant-gate-e2e.mjs
+//   node scripts/single-tenant-gate-e2e.mjs [tenant export directory]
+//
+// With a directory written by tenant-export.mjs, also restores its database with the stock backup restore.
 //
 // Runs `wrangler dev` with throwaway local storage. Nothing is deployed and no remote binding is used.
 import assert from "node:assert/strict";
@@ -65,6 +67,25 @@ try {
 	const activation = await call("/api/licenses/activate", {});
 	assert.ok(![403, 404].includes(activation.status), `activation is closed: ${activation.status}`);
 	console.log("ok   licence activation stays open");
+
+	const exported = process.argv[2];
+	if (exported) {
+		const content = readFileSync(join(exported, "database.json"), "utf8");
+		const form = new FormData();
+		form.set("backup", new Blob([content], { type: "application/json" }), "database.json");
+		const restored = await fetch(`${origin}/api/backups/restore`, { method: "POST", headers: { origin, cookie }, body: form });
+		assert.equal(restored.status, 200, await restored.clone().text());
+		const { tables } = JSON.parse(content);
+		const admin = tables.users.find((user) => user.is_primary_admin);
+		const signIn = await call("/api/auth/login", { email: admin.email, password: `Passw0rd-for-${admin.email.split("@")[1].split("-")[0]}-123` });
+		assert.equal(signIn.status, 200, await signIn.clone().text());
+		cookie = signIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+		const inbox = await (await call("/api/messages?direction=inbound")).text();
+		assert.ok(inbox.includes("only-for-a"), inbox.slice(0, 300));
+		const after = await (await call("/api/licenses")).json();
+		assert.equal(after.license.plan, "community", "the export carried a licence with it");
+		console.log("ok   a tenant export restores into a single-tenant install, still community");
+	}
 } catch (error) {
 	console.log(`FAIL ${error.message}`);
 	process.exitCode = 1;

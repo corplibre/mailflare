@@ -13,8 +13,8 @@ import type { Tenant } from "./types";
  */
 const DATABASE_KEY = `${OPERATOR_PREFIX}database.json`;
 
-const download = (body: ReadableStream, size: number) =>
-	new Response(body, { headers: { "content-type": "application/octet-stream", "content-length": String(size), "content-disposition": "attachment", "cache-control": "no-store" } });
+const download = (body: ReadableStream, size: number, type = "application/octet-stream") =>
+	new Response(body, { headers: { "content-type": type, "content-length": String(size), "content-disposition": "attachment", "cache-control": "no-store" } });
 
 export async function handleExportRequest(platform: PlatformEnv, tenant: Tenant, rest: string[], url: URL): Promise<Response> {
 	const notFound = () => Response.json({ error: "Not found" }, { status: 404 });
@@ -45,5 +45,5 @@ export async function handleExportRequest(platform: PlatformEnv, tenant: Tenant,
 		return notFound();
 	}
 	const object = await platform.SHARED_BUCKET.get(prefix + key);
-	return object ? download(object.body, object.size) : notFound();
+	return object ? download(object.body, object.size, object.httpMetadata?.contentType) : notFound();
 }

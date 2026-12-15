@@ -17,7 +17,13 @@ function unprefixed<T extends object>(object: T, prefix: string): T {
 }
 
 /** A tenant's storage allowance: `require` refuses a write that does not fit, `add` counts one that happened. */
-export type BucketQuota = { require(incoming: number): Promise<void>; add(bytes: number): Promise<void> };
+export type BucketQuota = {
+	require(incoming: number): Promise<void>;
+	add(bytes: number): Promise<void>;
+	/** A part of an unfinished upload, and its removal once the upload completes or is abandoned. */
+	part(uploadId: string, part: number, bytes: number): Promise<void>;
+	settle(uploadId: string): Promise<void>;
+};
 
 const knownSize = (value: unknown): number => {
 	if (typeof value === "string") return new TextEncoder().encode(value).length;
@@ -25,21 +31,28 @@ const knownSize = (value: unknown): number => {
 	return sized?.byteLength ?? sized?.size ?? 0; // a stream's length is only known once it is stored
 };
 
-export function scopeBucket(bucket: R2Bucket, prefix: string, quota?: BucketQuota): R2Bucket {
-	// Parts occupy nothing the scan can see until the upload completes, so that is when they are counted.
+/** `streamBytes` is the request's Content-Length: the app passes a part's body straight on as a stream. */
+export function scopeBucket(bucket: R2Bucket, prefix: string, quota?: BucketQuota, streamBytes = 0): R2Bucket {
 	const counted = (upload: R2MultipartUpload) => ({
 		key: upload.key.startsWith(prefix) ? upload.key.slice(prefix.length) : upload.key,
 		uploadId: upload.uploadId,
 		async uploadPart(...args: Parameters<R2MultipartUpload["uploadPart"]>) {
-			await quota?.require(knownSize(args[1]));
-			return upload.uploadPart(...args);
+			const bytes = knownSize(args[1]) || streamBytes;
+			await quota?.require(bytes);
+			const part = await upload.uploadPart(...args);
+			await quota?.part(upload.uploadId, args[0], bytes);
+			return part;
 		},
 		async complete(parts: R2UploadedPart[]) {
 			const object = await upload.complete(parts);
 			await quota?.add(object.size);
+			await quota?.settle(upload.uploadId);
 			return unprefixed(object, prefix);
 		},
-		abort: () => upload.abort(),
+		async abort() {
+			await upload.abort();
+			await quota?.settle(upload.uploadId);
+		},
 	}) as unknown as R2MultipartUpload;
 	return {
 		async get(key: string, options?: R2GetOptions) {
@@ -135,10 +148,10 @@ const HELD_DELAY_SECONDS = 3600;
  * Retrying would dead-letter a suspended tenant's mail after about an hour. Sending a fresh copy instead
  * holds it for as long as the suspension lasts.
  */
-export async function holdMessage(queues: Record<"inbound" | "outbound" | "agent", Queue | undefined>, queueName: string, message: Message): Promise<void> {
+export async function holdMessage(queues: Record<"inbound" | "outbound" | "agent", Queue | undefined>, queueName: string, message: Message, delaySeconds = HELD_DELAY_SECONDS): Promise<void> {
 	const kind = (["inbound", "outbound", "agent"] as const).find((name) => queueName.endsWith(`-${name}`));
 	const queue = kind && queues[kind];
 	if (!queue) return message.retry({ delaySeconds: 300 });
-	await queue.send(message.body, { delaySeconds: HELD_DELAY_SECONDS });
+	await queue.send(message.body, { delaySeconds });
 	message.ack();
 }

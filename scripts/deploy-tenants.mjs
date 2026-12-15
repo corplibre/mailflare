@@ -9,7 +9,8 @@ git("fetch", "--quiet", "origin");
 if (!git("branch", "--remotes", "--contains", "HEAD")) throw new Error("Push this commit first: /source links to the deployed commit.");
 
 const env = { ...process.env, MAILFLARE_WRANGLER_CONFIG: "wrangler.tenant.jsonc" };
-for (const [command, args] of [["npm", ["run", "build"]], ["npx", ["wrangler", "deploy"]]]) {
+// The control database is upgraded first: the new code reads tables the old one did not have.
+for (const [command, args] of [["npm", ["run", "build"]], ["npx", ["wrangler", "d1", "migrations", "apply", "CONTROL", "--remote", "-c", "wrangler.tenant.jsonc"]], ["npx", ["wrangler", "deploy"]]]) {
 	const { status } = spawnSync(command, args, { stdio: "inherit", env });
 	if (status !== 0) process.exit(status ?? 1);
 }

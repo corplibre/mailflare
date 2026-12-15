@@ -150,6 +150,8 @@ const EXPORT_PAGE_ROWS = 500;
  */
 const EXPORT_INDEX_ROWS = 2000;
 const EXPORT_PAGE_BYTES = 4 * 1024 * 1024;
+/** D1 refuses a compound SELECT with more terms than this. */
+const MAX_COMPOUND_SELECT = 5;
 const TEXT_TYPE = /TEXT|CHAR|CLOB|BLOB|^$/i;
 /** Text and blob columns of every table, in one query; PRAGMA table_info per table if the table-valued form is refused. */
 async function textColumnsByTable(db: D1Database, tables: string[]): Promise<{ columns: Map<string, string[]>; queries: number }> {
@@ -180,7 +182,11 @@ export async function estimateBackupQueries(db: D1Database, excludedGroups: Back
 	const selected = getSelectedBackupTables(excludedGroups);
 	const tables = BACKUP_TABLES.filter((table) => selected.has(table) && existing.has(table));
 	const { columns, queries: schemaQueries } = await textColumnsByTable(db, tables);
-	const stats = (await db.prepare(tables.map((table) => `SELECT '${table}' AS t, COUNT(*) AS n, ${columns.get(table)?.length ? `COALESCE(SUM(${rowBytesSql(columns.get(table) as string[])}), 0)` : "0"} AS b FROM ${table}`).join(" UNION ALL ")).all<{ t: string; n: number; b: number }>()).results;
+	const terms = tables.map((table) => `SELECT '${table}' AS t, COUNT(*) AS n, ${columns.get(table)?.length ? `COALESCE(SUM(${rowBytesSql(columns.get(table) as string[])}), 0)` : "0"} AS b FROM ${table}`);
+	// One batch, so splitting the statement does not spend more of the query budget.
+	const chunks: D1PreparedStatement[] = [];
+	for (let offset = 0; offset < terms.length; offset += MAX_COMPOUND_SELECT) chunks.push(db.prepare(terms.slice(offset, offset + MAX_COMPOUND_SELECT).join(" UNION ALL ")));
+	const stats = (await db.batch<{ t: string; n: number; b: number }>(chunks)).flatMap((result) => result.results);
 	const pageRows = paging.pageSize ?? EXPORT_PAGE_ROWS;
 	const indexRows = paging.indexRows ?? EXPORT_INDEX_ROWS;
 	const pageBytes = paging.pageBytes ?? EXPORT_PAGE_BYTES;
