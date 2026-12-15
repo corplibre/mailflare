@@ -10,7 +10,7 @@ const outDir = mkdtempSync(join(root, "tests", ".tmp-tenancy-"));
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
 await build({
-	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts") },
+	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts"), storage: join(root, "src/lib/tenancy/storage.ts") },
 	outdir: outDir,
 	outExtension: { ".js": ".mjs" },
 	bundle: true,
@@ -20,7 +20,8 @@ await build({
 	logLevel: "silent",
 });
 const load = (name) => import(pathToFileURL(join(outDir, `${name}.mjs`)).href);
-const { scopeBucket, scopeEmail, scopeQueue, scopeNamespace, TENANT_HEADER, TENANT_QUEUE_FIELD } = await load("scope");
+const { scopeBucket, scopeEmail, scopeQueue, scopeNamespace, scopeRateLimiter, holdMessage, TENANT_HEADER, TENANT_QUEUE_FIELD } = await load("scope");
+const { storageLimitBytes, DEFAULT_STORAGE_LIMIT_MB } = await load("storage");
 const { managedRouteResponse } = await load("managed");
 
 test("every bucket operation stays under the tenant's prefix", async () => {
@@ -35,8 +36,8 @@ test("every bucket operation stays under the tenant's prefix", async () => {
 		put: record("put", { key: "t/one/a" }),
 		delete: record("delete"),
 		list: record("list", { objects: [{ key: "t/one/a" }], delimitedPrefixes: ["t/one/dir/"], truncated: false }),
-		createMultipartUpload: record("createMultipartUpload", {}),
-		resumeMultipartUpload: record("resumeMultipartUpload", {}),
+		createMultipartUpload: record("createMultipartUpload", { key: "t/one/a", uploadId: "upload" }),
+		resumeMultipartUpload: (key, uploadId) => (calls.push(["resumeMultipartUpload", key, uploadId]), { key, uploadId }),
 	}, "t/one/");
 
 	assert.equal((await bucket.get("a")).key, "a");
@@ -94,4 +95,58 @@ test("operator-owned routes are closed however the path is written", () => {
 	for (const path of ["/setup", "/register", "/backups", "/backups.rsc"]) assert.equal(answer(path), 302, path);
 	for (const path of ["/api/messages", "/api/licenses", "/api/backups-list", "/inbox"]) assert.equal(answer(path), undefined, path);
 	assert.equal(answer("/api/%ZZ"), 400);
+});
+
+test("a write that does not fit is refused before it reaches the bucket, and what is stored is counted", async () => {
+	const stored = [];
+	let used = 0;
+	const quota = {
+		require: async (incoming) => { if (used >= 10 || used + incoming > 10) throw new Error("full"); },
+		add: async (bytes) => { used += bytes; },
+	};
+	const upload = { key: "t/one/big", uploadId: "u", uploadPart: async () => ({ partNumber: 1 }), complete: async () => ({ key: "t/one/big", size: 4 }), abort: async () => undefined };
+	const bucket = scopeBucket({
+		put: async (key, value) => (stored.push(key), { key, size: value.length }),
+		createMultipartUpload: async () => upload,
+		resumeMultipartUpload: () => upload,
+	}, "t/one/", quota);
+
+	await bucket.put("a", "123456");
+	await assert.rejects(bucket.put("b", "123456"), /full/);
+	assert.deepEqual(stored, ["t/one/a"]);
+
+	const started = await bucket.createMultipartUpload("big");
+	assert.equal(started.key, "big");
+	await assert.rejects(started.uploadPart(1, new Uint8Array(5)), /full/);
+	await started.uploadPart(1, new Uint8Array(4));
+	assert.equal((await bucket.resumeMultipartUpload("big", "u").complete([])).key, "big");
+	assert.equal(used, 10);
+	await assert.rejects(bucket.put("empty", ""), /full/);
+	await assert.rejects(bucket.createMultipartUpload("more"), /full/);
+});
+
+test("the storage limit is the operator's, or the default when unset or unreadable", () => {
+	const limit = (value) => storageLimitBytes({ settings: value === undefined ? {} : { STORAGE_LIMIT_MB: value } });
+	assert.equal(limit("1"), 1024 * 1024);
+	assert.equal(limit("0"), 0);
+	for (const value of [undefined, "lots", "-1", "1.5"]) assert.equal(limit(value), DEFAULT_STORAGE_LIMIT_MB * 1024 * 1024);
+});
+
+test("each tenant has its own rate-limit budget", async () => {
+	const keys = [];
+	const limiter = { limit: async ({ key }) => (keys.push(key), { success: true }) };
+	await scopeRateLimiter(limiter, "one").limit({ key: "203.0.113.1" });
+	await scopeRateLimiter(limiter, "two").limit({ key: "203.0.113.1" });
+	assert.deepEqual(keys, ["one:203.0.113.1", "two:203.0.113.1"]);
+});
+
+test("a suspended tenant's queued work is sent again later, not retried into the dead-letter queue", async () => {
+	const log = [];
+	const queue = (name) => ({ send: async (body, options) => log.push([name, body, options.delaySeconds]) });
+	const queues = { inbound: queue("inbound"), outbound: queue("outbound"), agent: undefined };
+	const message = { body: { id: 1 }, ack: () => log.push("ack"), retry: (options) => log.push(["retry", options.delaySeconds]) };
+	await holdMessage(queues, "mailflare-tenants-inbound", message);
+	await holdMessage(queues, "mailflare-tenants-agent", message);
+	await holdMessage(queues, "something-else", message);
+	assert.deepEqual(log, [["inbound", { id: 1 }, 3600], "ack", ["retry", 300], ["retry", 300]]);
 });

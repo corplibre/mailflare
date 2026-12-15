@@ -52,7 +52,7 @@ export function getBackupConfigurationStatus(_env?: CloudflareEnv) {
 /**
  * Tables D1 manages itself, which are intentionally absent from BACKUP_TABLES.
  */
-export const INTERNAL_TABLE_PATTERNS = ["sqlite_%", "_cf%", "messages_fts%"];
+export const INTERNAL_TABLE_PATTERNS = ["sqlite_%", "_cf%", "__miniflare%", "messages_fts%"];
 const matchesPattern = (name: string, pattern: string) => name.startsWith(pattern.replace(/%$/, ""));
 /**
  * The search index is derived data: its triggers repopulate it as messages are

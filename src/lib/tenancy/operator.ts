@@ -2,6 +2,8 @@ import { z } from "zod";
 import { hashPassword } from "@/lib/auth/password";
 import { newId } from "@/lib/ids";
 import { clearTenantCache, listTenants, normalizeHost } from "./control";
+import { handleExportRequest } from "./export";
+import { storageLimitBytes, storageUsedBytes } from "./storage";
 import { destroyTenantData, TENANT_LIMIT_KEYS, TENANT_SETTING_KEYS, type PlatformEnv } from "./index";
 import type { Tenant } from "./types";
 
@@ -11,6 +13,7 @@ import type { Tenant } from "./types";
  *   POST   /tenants        {host, name, domains, adminEmail, adminPassword, adminName?, settings?}
  *   PATCH  /tenants/:id    {name?, status?: "active"|"suspended", domains?, settings?}
  *   DELETE /tenants/:id    (the tenant must be suspended first)
+ *   GET    /tenants/:id/database, /tenants/:id/files[/<key>]   (see export.ts)
  */
 const domain = z.string().trim().toLowerCase().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/, "Not a domain name");
 const settings = z.partialRecord(z.enum([...TENANT_SETTING_KEYS, ...TENANT_LIMIT_KEYS]), z.string().max(2000));
@@ -51,10 +54,14 @@ export async function handleOperatorRequest(request: Request, platform: Platform
 	if (!(await authorized(request, token))) return error(401, "Unauthorized");
 
 	const control = platform.CONTROL;
-	const [, collection, id, extra] = new URL(request.url).pathname.split("/");
-	if (collection !== "tenants" || extra !== undefined) return error(404, "Not found");
+	const url = new URL(request.url);
+	const [, collection, id, ...rest] = url.pathname.split("/");
+	if (collection !== "tenants" || (rest.length && request.method !== "GET")) return error(404, "Not found");
 
-	if (!id && request.method === "GET") return Response.json({ tenants: (await listTenants(control)).map(view) });
+	if (!id && request.method === "GET") {
+		const tenants = await Promise.all((await listTenants(control)).map(async (tenant) => ({ ...view(tenant), storageBytes: await storageUsedBytes(control, tenant.id), storageLimitBytes: storageLimitBytes(tenant) })));
+		return Response.json({ tenants });
+	}
 
 	if (!id && request.method === "POST") {
 		const parsed = createSchema.safeParse(await request.json().catch(() => null));
@@ -80,6 +87,12 @@ export async function handleOperatorRequest(request: Request, platform: Platform
 
 	const tenant = id ? (await listTenants(control)).find((candidate) => candidate.id === id) : undefined;
 	if (!tenant) return error(404, "Not found");
+
+	if (rest.length) {
+		if (tenant.status === "deleting") return error(409, "This tenant is being deleted");
+		console.log(`[operator] export of ${tenant.id}: ${rest[0]}`);
+		return handleExportRequest(platform, tenant, rest, url);
+	}
 
 	if (request.method === "PATCH") {
 		if (tenant.status === "deleting") return error(409, "This tenant is being deleted");
@@ -108,6 +121,7 @@ export async function handleOperatorRequest(request: Request, platform: Platform
 		await control.batch([
 			control.prepare("DELETE FROM tenant_domains WHERE tenant_id = ?").bind(tenant.id),
 			control.prepare("DELETE FROM tenant_usage WHERE tenant_id = ?").bind(tenant.id),
+			control.prepare("DELETE FROM tenant_storage WHERE tenant_id = ?").bind(tenant.id),
 			control.prepare("DELETE FROM tenants WHERE id = ?").bind(tenant.id),
 		]);
 		clearTenantCache();

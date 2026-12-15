@@ -1,6 +1,7 @@
 import { openDatabaseFromExecutor } from "@/db/external";
 import { tenantExecutor } from "./executor";
-import { scopeBucket, scopeEmail, scopeNamespace, scopeQueue } from "./scope";
+import { scopeBucket, scopeEmail, scopeNamespace, scopeQueue, scopeRateLimiter } from "./scope";
+import { addStorageBytes, hasStorageRoom, StorageFullError } from "./storage";
 import type { Tenant } from "./types";
 import type { TenantDb } from "./tenant-db";
 
@@ -20,18 +21,19 @@ export type PlatformEnv = Partial<CloudflareEnv> & {
 /** Platform bindings and values every tenant may use. Anything not listed here or below stays out of a tenant's env. */
 const PLATFORM_KEYS = [
 	"ASSETS", "IMAGES",
-	"LOGIN_RATE_LIMIT", "DEVICE_LOGIN_RATE_LIMIT", "DAV_RATE_LIMIT", "DAV_WRITE_RATE_LIMIT", "AGENT_RATE_LIMIT",
 	"TURNSTILE_SECRET_KEY", "NEXT_PUBLIC_TURNSTILE_SITE_KEY", "MCP_ENCRYPTION_KEY",
 	"VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT",
 	"APNS_TEAM_ID", "APNS_KEY_ID", "APNS_PRIVATE_KEY", "APNS_RELAY_URL",
 	"SPAMHAUS_DQS_KEY", "ABUSECH_AUTH_KEY", "SPAM_DOMAIN_AGE_CHECK", "INBOUND_REQUIRE_SIGNED_HEADERS",
 ] as const;
 
+const RATE_LIMITERS = ["LOGIN_RATE_LIMIT", "DEVICE_LOGIN_RATE_LIMIT", "DAV_RATE_LIMIT", "DAV_WRITE_RATE_LIMIT", "AGENT_RATE_LIMIT"] as const;
+
 /** Values that differ per tenant, stored with the tenant by the operator. */
 export const TENANT_SETTING_KEYS = ["OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JMAP_AUDIENCE", "OIDC_ALLOWED_CLIENTS", "PROVISION_ADMIN_TOKEN"] as const;
 
 /** What the operator allows a tenant to use of the shared platform; stored with the settings, never put in the env. */
-export const TENANT_LIMIT_KEYS = ["DAILY_RECIPIENT_LIMIT", "SHARED_AI"] as const;
+export const TENANT_LIMIT_KEYS = ["DAILY_RECIPIENT_LIMIT", "STORAGE_LIMIT_MB", "SHARED_AI"] as const;
 const DEFAULT_DAILY_RECIPIENTS = 500;
 
 async function reserveRecipients(control: D1Database, tenant: Tenant, recipients: number): Promise<boolean> {
@@ -45,7 +47,11 @@ async function reserveRecipients(control: D1Database, tenant: Tenant, recipients
 	return row !== null;
 }
 
-export function tenantEnv(platform: PlatformEnv, tenant: Tenant): CloudflareEnv {
+/**
+ * `enforceStorage: false` is for work already accepted (received mail, queued jobs): refusing its writes
+ * would lose it, so they are counted and never refused.
+ */
+export function tenantEnv(platform: PlatformEnv, tenant: Tenant, { enforceStorage = true } = {}): CloudflareEnv {
 	const source = platform as unknown as Record<string, unknown>;
 	const env: Record<string, unknown> = {};
 	for (const key of PLATFORM_KEYS) if (source[key] !== undefined) env[key] = source[key];
@@ -53,7 +59,16 @@ export function tenantEnv(platform: PlatformEnv, tenant: Tenant): CloudflareEnv 
 	env.APP_URL = `https://${tenant.host}`;
 	env.MAILFLARE_TENANT = { id: tenant.id, host: tenant.host, domains: tenant.domains };
 	env.DB = openDatabaseFromExecutor(tenantExecutor(platform.TENANT_DB.getByName(tenant.id)), { dialect: "sqlite", driver: "do-sqlite" });
-	env.BUCKET = scopeBucket(platform.SHARED_BUCKET, `t/${tenant.id}/`);
+	env.BUCKET = scopeBucket(platform.SHARED_BUCKET, `t/${tenant.id}/`, {
+		async require(incoming) {
+			if (enforceStorage && !(await hasStorageRoom(platform.CONTROL, tenant, incoming))) throw new StorageFullError();
+		},
+		add: (bytes) => addStorageBytes(platform.CONTROL, tenant.id, bytes),
+	});
+	for (const name of RATE_LIMITERS) {
+		const limiter = platform[name];
+		if (limiter) env[name] = scopeRateLimiter(limiter, tenant.id);
+	}
 	if (platform.SHARED_EMAIL) env.EMAIL = scopeEmail(platform.SHARED_EMAIL, tenant.domains, (recipients) => reserveRecipients(platform.CONTROL, tenant, recipients));
 	// Workers AI is billed to the operator, so a tenant gets it only when the operator says so.
 	if (tenant.settings.SHARED_AI === "true" && platform.AI) env.AI = platform.AI;

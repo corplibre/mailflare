@@ -45,6 +45,10 @@ export class TenantDb extends DurableObject<CloudflareEnv> {
 		return this.ctx.storage.transactionSync(() => statements.map((statement) => this.query(statement.sql, statement.params, statement.mode)));
 	}
 
+	size(): number {
+		return this.ctx.storage.sql.databaseSize;
+	}
+
 	/** Remove everything this tenant stored. */
 	async destroy() {
 		await this.ctx.storage.deleteAll();

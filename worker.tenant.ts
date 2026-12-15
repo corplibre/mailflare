@@ -14,7 +14,8 @@ import { tenantEnv, type PlatformEnv } from "./src/lib/tenancy";
 import { managedRouteResponse } from "./src/lib/tenancy/managed";
 import { handleOperatorRequest } from "./src/lib/tenancy/operator";
 import { ensureTenantAdmin } from "./src/lib/tenancy/provision";
-import { TENANT_HEADER, TENANT_QUEUE_FIELD } from "./src/lib/tenancy/scope";
+import { holdMessage, TENANT_HEADER, TENANT_QUEUE_FIELD } from "./src/lib/tenancy/scope";
+import { hasStorageRoom, refreshStorageUsage } from "./src/lib/tenancy/storage";
 import type { Tenant } from "./src/lib/tenancy/types";
 export { TenantDb } from "./src/lib/tenancy/tenant-db";
 
@@ -47,6 +48,9 @@ export class RealtimeHub extends StockRealtimeHub {
 	}
 }
 
+/** Requests that store a file: a full workspace is told so here, not by a failed write further in. */
+const UPLOAD_PATHS = /^\/(api\/(uploads|import|drive\/upload|drive\/attachments|drafts\/[^/]+\/attachments)|jmap\/upload)(\/|$)/i;
+
 const unavailable = (status: number, text: string) => new Response(text, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 
 async function tenantForHost(platform: PlatformEnv, host: string): Promise<Tenant | null> {
@@ -65,6 +69,9 @@ export default {
 		if (tenant.status !== "active") return unavailable(503, "This workspace is suspended");
 		const blocked = managedRouteResponse(request);
 		if (blocked) return blocked;
+		if ((request.method === "POST" || request.method === "PUT") && UPLOAD_PATHS.test(new URL(request.url).pathname) && !(await hasStorageRoom(platform.CONTROL, tenant))) {
+			return Response.json({ error: "This workspace's storage is full" }, { status: 507 });
+		}
 		const env = tenantEnv(platform, tenant);
 		return runWithTenantEnv(env, async () => {
 			await ensureTenantAdmin(env, tenant);
@@ -77,7 +84,8 @@ export default {
 		const tenant = await findTenantByDomain(platform.CONTROL, message.to.slice(message.to.lastIndexOf("@") + 1).trim().toLowerCase());
 		if (!tenant || tenant.status === "deleting") return message.setReject("Unknown recipient");
 		if (tenant.status !== "active") throw new Error("Tenant suspended"); // temporary failure: the sender retries
-		const env = tenantEnv(platform, tenant);
+		if (!(await hasStorageRoom(platform.CONTROL, tenant, message.rawSize))) return message.setReject("Mailbox full");
+		const env = tenantEnv(platform, tenant, { enforceStorage: false });
 		await runWithTenantEnv(env, async () => {
 			await ensureTenantAdmin(env, tenant);
 			await worker.email(message, env, ctx);
@@ -95,8 +103,12 @@ export default {
 		for (const [id, messages] of byTenant) {
 			const tenant = await findTenantById(platform.CONTROL, id);
 			if (!tenant || tenant.status === "deleting") { for (const message of messages) message.ack(); continue; }
-			if (tenant.status !== "active") { for (const message of messages) message.retry({ delaySeconds: 300 }); continue; }
-			const env = tenantEnv(platform, tenant);
+			if (tenant.status !== "active") {
+				const queues = { inbound: platform.INBOUND_QUEUE as Queue, outbound: platform.OUTBOUND_QUEUE as Queue, agent: platform.AGENT_QUEUE as Queue };
+				for (const message of messages) await holdMessage(queues, batch.queue, message);
+				continue;
+			}
+			const env = tenantEnv(platform, tenant, { enforceStorage: false });
 			const share = {
 				queue: batch.queue,
 				messages: messages.map((message) => {
@@ -109,9 +121,11 @@ export default {
 	},
 
 	async scheduled(controller: ScheduledController, platform: PlatformEnv, ctx: ExecutionContext) {
-		for (const tenant of await listTenants(platform.CONTROL)) {
+		const tenants = await listTenants(platform.CONTROL);
+		if (controller.cron === "*/5 * * * *") await refreshStorageUsage(platform, tenants.filter((tenant) => tenant.status !== "deleting"));
+		for (const tenant of tenants) {
 			if (tenant.status !== "active") continue;
-			const env = tenantEnv(platform, tenant);
+			const env = tenantEnv(platform, tenant, { enforceStorage: false });
 			// One tenant's failure must not stop the others' upkeep.
 			await runWithTenantEnv(env, () => worker.scheduled(controller, env, ctx)).catch((cause) => console.error(`[tenant] ${tenant.id} scheduled jobs failed`, cause));
 		}

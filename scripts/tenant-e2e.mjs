@@ -265,6 +265,46 @@ try {
 		assert.deepEqual(errors, []);
 	});
 
+	await check("a full workspace refuses uploads and mail, and the operator sees why", async () => {
+		const settings = (value) => operator(`/tenants/${a.id}`, { method: "PATCH", body: { settings: value } });
+		assert.equal((await settings({ STORAGE_LIMIT_MB: "0" })).status, 200);
+		const upload = await as(a, "/api/drive/upload", { method: "POST", body: { name: "x.txt", size: 1, contentType: "text/plain" } });
+		assert.equal(upload.status, 507, upload.text);
+		assert.notEqual((await deliver(a.email, "too-full")).status, 200);
+		assert.equal((await deliver(b.email, "b-still-has-room")).status, 200);
+		const listed = (await operator("/tenants")).json.tenants.find((tenant) => tenant.id === a.id);
+		assert.equal(listed.storageLimitBytes, 0);
+		assert.ok(listed.storageBytes > 0, JSON.stringify(listed));
+		assert.equal((await settings({})).status, 200);
+		assert.equal((await deliver(a.email, "room-again")).status, 200);
+		await waitForSubject(a, "room-again");
+	});
+
+	await check("the storage scan runs for every tenant", async () => {
+		const before = log.length;
+		assert.equal((await call("localhost", `/cdn-cgi/handler/scheduled?cron=${encodeURIComponent("*/5 * * * *")}`, { origin: false })).status, 200);
+		await sleep(3000);
+		assert.deepEqual(log.slice(before).split("\n").filter((line) => /error|failed/i.test(line)), []);
+		for (const tenant of (await operator("/tenants")).json.tenants) assert.ok(tenant.storageBytes > 0, JSON.stringify(tenant));
+	});
+
+	await check("the operator can export one tenant, and only the operator", async () => {
+		const fetchExport = (path, headers) => call("operator.localhost", `/tenants/${a.id}${path}`, { headers, origin: false });
+		const bearer = { authorization: `Bearer ${TOKEN}` };
+		assert.equal((await fetchExport("/database", {})).status, 401);
+		assert.notEqual((await as(a, `/tenants/${a.id}/database`)).status, 200);
+		const database = await fetchExport("/database", bearer);
+		assert.equal(database.status, 200, database.text.slice(0, 300));
+		assert.ok(database.text.includes("only-for-a"));
+		assert.ok(!database.text.includes("only-for-b"));
+		const files = await fetchExport("/files", bearer);
+		assert.equal(files.status, 200, files.text);
+		assert.ok(files.json.files.length > 0, files.text);
+		const one = await fetchExport(`/files/${encodeURIComponent(files.json.files[0].key)}`, bearer);
+		assert.equal(one.status, 200);
+		assert.equal((await fetchExport(`/files/${encodeURIComponent(`../${b.id}/x`)}`, bearer)).status, 404);
+	});
+
 	await check("a suspended tenant is closed and the other is not", async () => {
 		assert.equal((await operator(`/tenants/${b.id}`, { method: "DELETE" })).status, 409, "an active tenant must not be deletable");
 		assert.equal((await operator(`/tenants/${b.id}`, { method: "PATCH", body: { status: "suspended" } })).status, 200);
