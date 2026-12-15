@@ -1,5 +1,6 @@
 import { openDatabaseFromExecutor } from "@/db/external";
 import { tenantExecutor } from "./executor";
+import { tenantSsoEnv, type SsoPlatform } from "./sso";
 import { scopeBucket, scopeEmail, scopeNamespace, scopeQueue, scopeRateLimiter } from "./scope";
 import { addStorageBytes, hasStorageRoom, recordPendingPart, settlePendingParts, StorageFullError } from "./storage";
 import type { Tenant } from "./types";
@@ -9,7 +10,7 @@ import type { TenantDb } from "./tenant-db";
  * Multi-tenant mode: one deployment serves every tenant, told apart by hostname. Each tenant has its own
  * database (a Durable Object), its own prefix in the file bucket and its own assigned mail domains.
  */
-export type PlatformEnv = Partial<CloudflareEnv> & {
+export type PlatformEnv = Partial<CloudflareEnv> & SsoPlatform & {
 	CONTROL: D1Database;
 	TENANT_DB: DurableObjectNamespace<TenantDb>;
 	SHARED_BUCKET: R2Bucket;
@@ -32,7 +33,7 @@ const PLATFORM_KEYS = [
 const RATE_LIMITERS = ["LOGIN_RATE_LIMIT", "DEVICE_LOGIN_RATE_LIMIT", "DAV_RATE_LIMIT", "DAV_WRITE_RATE_LIMIT", "AGENT_RATE_LIMIT"] as const;
 
 /** Values that differ per tenant, stored with the tenant by the operator. */
-export const TENANT_SETTING_KEYS = ["OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JMAP_AUDIENCE", "OIDC_ALLOWED_CLIENTS", "PROVISION_ADMIN_TOKEN"] as const;
+export const TENANT_SETTING_KEYS = ["OIDC_ISSUER", "OIDC_AUDIENCE", "OIDC_JMAP_AUDIENCE", "OIDC_ALLOWED_CLIENTS", "OIDC_ORGANIZATION", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "PROVISION_ADMIN_TOKEN"] as const;
 
 /** What the operator allows a tenant to use of the shared platform; stored with the settings, never put in the env. */
 export const TENANT_LIMIT_KEYS = ["DAILY_RECIPIENT_LIMIT", "STORAGE_LIMIT_MB", "SHARED_AI"] as const;
@@ -58,6 +59,9 @@ export function tenantEnv(platform: PlatformEnv, tenant: Tenant, { enforceStorag
 	const env: Record<string, unknown> = {};
 	for (const key of PLATFORM_KEYS) if (source[key] !== undefined) env[key] = source[key];
 	for (const key of TENANT_SETTING_KEYS) if (tenant.settings[key]) env[key] = tenant.settings[key];
+	// Sign-in settings depend on each other, so they are resolved together (./sso.ts).
+	for (const key of ["OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_CLIENT_SECRET", "OIDC_ORGANIZATION", "OIDC_JMAP_AUDIENCE"]) delete env[key];
+	Object.assign(env, tenantSsoEnv(platform, tenant.settings, tenant.host));
 	env.APP_URL = `https://${tenant.host}`;
 	env.MAILFLARE_TENANT = { id: tenant.id, host: tenant.host, domains: tenant.domains };
 	env.DB = openDatabaseFromExecutor(tenantExecutor(platform.TENANT_DB.getByName(tenant.id)), { dialect: "sqlite", driver: "do-sqlite" });

@@ -48,7 +48,7 @@ The administrator, its domain and mailbox are created on the tenant's first requ
 | `DELETE /tenants/:id` | Delete a suspended tenant's database and files |
 | `GET /tenants/:id/database`, `/files`, `/files/<key>` | Export (see below) |
 
-`settings` takes `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS` and `PROVISION_ADMIN_TOKEN`, plus three limits:
+`settings` takes the sign-in settings (`OIDC_ORGANIZATION`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS`; see Single sign-on) and `PROVISION_ADMIN_TOKEN`, plus three limits:
 
 - `DAILY_RECIPIENT_LIMIT`: recipients per UTC day through Cloudflare Email Sending (default `500`). Mail sent with the tenant's own Resend or SES key is not counted.
 - `STORAGE_LIMIT_MB`: files and database together (default `10240`). A full tenant gets `507` on uploads and its inbound mail is rejected as "Mailbox full". `GET /tenants` reports `storageBytes`.
@@ -57,6 +57,38 @@ The administrator, its domain and mailbox are created on the tenant's first requ
 A change reaches every isolate within 15 seconds.
 
 The storage total grows with each write and is recomputed from a scan about hourly (every five minutes when the tenant is near its limit), so deleted files free room after the next scan. Parts of unfinished uploads count at once and stop counting after 7 days, when R2 discards them. Mail already accepted (including by Resend or SES) and queued jobs are always stored, so these and database growth can take a tenant past its limit.
+
+## Single sign-on
+
+Tenants sign in with OpenID Connect at one identity provider (Logto) by default. Accounts stay local: an administrator creates the account in the tenant, and the provider only proves who is signing in. No account is ever created by signing in, and password and passkey sign-in keep working.
+
+### Design
+
+- **One issuer.** The platform sets `OIDC_ISSUER`, `OIDC_CLIENT_ID` (wrangler `vars`) and `OIDC_CLIENT_SECRET` (secret). A tenant inherits nothing until the operator sets its `OIDC_ORGANIZATION`, and on the shared issuer a tenant without it has no OIDC at all.
+- **Organization.** The ID token (or userinfo) must list the tenant's organization in `organizations`. This applies to browser sign-in, device enrolment and the first use of a JMAP token.
+- **Audience.** A JMAP access token must be issued for the tenant's own API resource, `https://<tenant host>/jmap` unless `OIDC_JMAP_AUDIENCE` says otherwise. Opaque tokens are refused.
+- **Client.** One confidential web application can serve every tenant (register each tenant's redirect URI), or a tenant can have its own with `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`.
+- **Account binding.** A verified e-mail equal to the account's address binds the provider's `(issuer, sub)` once, in the tenant's own database. After that the subject decides.
+- **Cookies** are host-only, so a session never crosses tenants.
+
+A separate issuer per tenant was considered and is not the default: it adds a provider to run for each tenant and gains no isolation that the checks above and the per-tenant database do not give. A customer who wants their own directory can be federated inside the shared provider (enterprise SSO). If a tenant has to leave, set its `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`; the platform's secret is never sent to another issuer, and accounts bind again by e-mail under the new one.
+
+### Set up a tenant
+
+1. In Logto: create the organization and add the tenant's people. Each needs a primary e-mail equal to their address in Mailflare.
+2. In the web application: add `https://<tenant host>/api/auth/oidc/callback` as a redirect URI.
+3. For mail apps: create the API resource `https://<tenant host>/jmap`.
+4. `PATCH /tenants/:id` with `{"settings":{"OIDC_ORGANIZATION":"<organization id>"}}`. `settings` replaces all of the tenant's settings, so send the others too.
+
+The sign-in page then shows "Sign in with single sign-on".
+
+### Limits
+
+- A mail app's token works only once the account is bound, by one browser sign-in or device enrolment: Logto's userinfo does not accept a token issued for an API resource.
+- Removing someone from the organization stops new browser sign-ins, not existing sessions, device keys or JMAP tokens of a bound account. To cut access, disable the account in Mailflare.
+- Accounts that require a second factor cannot use single sign-on, provider tokens or device enrolment.
+- A binding cannot be reset yet: if a person is recreated at the provider (new `sub`), they use their password.
+- Logto users and organizations are managed by hand; there is no SCIM.
 
 ## Suspension
 

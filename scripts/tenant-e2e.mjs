@@ -13,11 +13,13 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
 import WebSocket from "ws";
+import { startFakeIdp } from "./fake-idp.mjs";
 
 const PORT = Number(process.env.TENANT_E2E_PORT ?? 8791);
 const TOKEN = "local-operator-token-0123456789abcdef0123";
 const state = mkdtempSync(join(tmpdir(), "tenant-e2e-"));
 const built = "dist/server/wrangler.json";
+const idp = await startFakeIdp({ port: PORT + 1, clientId: "platform-client", clientSecret: "platform-secret" });
 
 // Workers AI has no local mode; the test does not use it.
 const config = JSON.parse(readFileSync(built, "utf8"));
@@ -29,7 +31,7 @@ writeFileSync(built, JSON.stringify(config));
 const migrated = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "CONTROL", "--local", "-c", "wrangler.tenant.jsonc", "--persist-to", state], { encoding: "utf8", env: { ...process.env, CI: "1" } });
 assert.equal(migrated.status, 0, migrated.stderr);
 
-const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost", "--var", "HELD_DELAY_SECONDS:3"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost", "--var", "HELD_DELAY_SECONDS:3", "--var", `OIDC_ISSUER:${idp.issuer}`, "--var", "OIDC_CLIENT_ID:platform-client", "--var", "OIDC_CLIENT_SECRET:platform-secret"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (chunk) => { log += chunk; });
 server.stderr.on("data", (chunk) => { log += chunk; });
@@ -234,6 +236,86 @@ try {
 		const license = await as(a, "/api/licenses");
 		assert.equal(license.json.license.plan, "team", license.text);
 		assert.equal((await as(a, "/api/licenses/deactivate", { method: "POST" })).status, 403);
+	});
+
+	const cookieOf = (response) => (response.headers["set-cookie"] ?? []).map((value) => value.split(";")[0]).filter((value) => !value.endsWith("=")).join("; ");
+	const browser = (host, path, cookie) => call(host, path, { cookie, origin: false });
+	/** A whole sign-in at the provider as `claims`; `at` answers the callback on another tenant's host. */
+	async function signIn(tenant, claims, { at = tenant, state } = {}) {
+		const start = await browser(tenant.host, "/api/auth/oidc/login");
+		assert.equal(start.status, 303, start.text);
+		const answer = idp.authorize(start.headers.location, claims);
+		const back = await browser(at.host, `/api/auth/oidc/callback?code=${answer.code}&state=${state ?? answer.state}`, cookieOf(start));
+		assert.equal(back.status, 303, back.text);
+		return { request: answer.request, location: back.headers.location.replace(/^https?:\/\/[^/]+/, ""), cookie: cookieOf(back) };
+	}
+	const person = (tenant, extra = {}) => ({ sub: `sub-${tenant.domain}`, email: tenant.email, email_verified: true, organizations: [`org-${tenant.host.split(".")[0]}`], ...extra });
+
+	await check("single sign-on is off until the operator ties a tenant to an organization", async () => {
+		assert.equal((await browser(a.host, "/api/auth/oidc/login")).status, 404);
+		// Naming the shared issuer is not enough either: no token is taken without the organization.
+		assert.equal((await operator(`/tenants/${a.id}`, { method: "PATCH", body: { settings: { OIDC_ISSUER: idp.issuer } } })).status, 200);
+		await sleep(16_000);
+		const early = await idp.sign({ sub: `sub-${a.domain}` }, `https://${a.host}/jmap`);
+		idp.grant(early, { sub: `sub-${a.domain}`, email: a.email, email_verified: true });
+		assert.equal((await call(a.host, "/.well-known/jmap", { origin: false, headers: { authorization: `Bearer ${early}` } })).status, 401);
+		for (const [tenant, organization] of [[a, "org-a"], [b, "org-b"]]) {
+			const updated = await operator(`/tenants/${tenant.id}`, { method: "PATCH", body: { settings: { OIDC_ORGANIZATION: organization, OIDC_AUDIENCE: "platform-client" } } });
+			assert.equal(updated.status, 200, updated.text);
+			assert.ok(!updated.text.includes(organization), "settings are echoed back");
+		}
+		await sleep(16_000);
+		const start = await browser(a.host, "/api/auth/oidc/login");
+		assert.equal(start.status, 303, start.text);
+		const request = new URL(start.headers.location).searchParams;
+		assert.equal(request.get("client_id"), "platform-client");
+		assert.equal(request.get("redirect_uri"), `http://${a.host}/api/auth/oidc/callback`);
+		assert.match(request.get("scope"), /urn:logto:scope:organizations/);
+	});
+
+	await check("a member signs in to the existing account of their tenant", async () => {
+		const done = await signIn(a, person(a));
+		assert.equal(done.location, "/inbox");
+		const me = await browser(a.host, "/api/auth/me", done.cookie);
+		assert.ok(me.text.includes(a.email), me.text);
+		const onB = await browser(b.host, "/api/auth/me", done.cookie);
+		assert.ok(!onB.text.includes(a.email), onB.text);
+	});
+
+	await check("the shared provider does not let one tenant's people into another", async () => {
+		for (const [tenant, claims, options, reason] of [
+			[b, person(a), {}, "organization"],
+			[b, person(a, { organizations: ["org-b"] }), {}, "no_account"],
+			[a, person(a, { sub: "stranger", organizations: ["org-b"] }), {}, "organization"],
+			[a, person(a, { sub: "stranger", email_verified: false }), {}, "no_account"],
+			[a, person(a, { sub: "someone-else" }), {}, "no_account"],
+			[a, person(a), { state: "forged" }, "failed"],
+			[a, person(a), { at: b }, "failed"],
+		]) {
+			const done = await signIn(tenant, claims, options);
+			assert.equal(done.location, `/login?oidc_error=${reason}`);
+			assert.ok(!done.cookie.includes("session"), done.cookie);
+		}
+	});
+
+	await check("a JMAP token for one tenant's address is refused by the other", async () => {
+		const jmap = async (tenant, token) => (await call(tenant.host, "/.well-known/jmap", { origin: false, headers: { authorization: `Bearer ${token}` } })).status;
+		const forA = await idp.sign({ sub: `sub-${a.domain}` }, `https://${a.host}/jmap`);
+		assert.equal(await jmap(a, forA), 200);
+		assert.equal(await jmap(b, forA), 401);
+		// Never linked and not a member: the first use of a token does not link it.
+		const stranger = await idp.sign({ sub: "b-first-use" }, `https://${b.host}/jmap`);
+		idp.grant(stranger, { sub: "b-first-use", email: b.email, email_verified: true, organizations: ["org-a"] });
+		assert.equal(await jmap(b, stranger), 401);
+		// An opaque token is never enough on a tenant.
+		idp.grant("opaque-token-of-a-long-enough", person(a));
+		assert.equal(await jmap(a, "opaque-token-of-a-long-enough"), 401);
+	});
+
+	await check("device enrolment takes members only", async () => {
+		const enroll = async (claims) => (await call(a.host, "/api/provision/enroll", { method: "POST", origin: false, body: { idToken: await idp.sign(claims, "platform-client"), deviceRef: "device-1", deviceName: "Phone" } })).status;
+		assert.equal(await enroll(person(a, { organizations: ["org-b"] })), 401);
+		assert.ok([200, 201].includes(await enroll(person(a))));
 	});
 
 	await check("mail for a domain no tenant holds is rejected", async () => {
@@ -477,6 +559,7 @@ try {
 } finally {
 	process.kill(-server.pid);
 	if (process.exitCode) writeFileSync(join(tmpdir(), "tenant-e2e.log"), log);
+	idp.close();
 	rmSync(state, { recursive: true, force: true });
 	console.log(`${passed} checks passed${process.exitCode ? `; server log: ${join(tmpdir(), "tenant-e2e.log")}` : ""}`);
 }

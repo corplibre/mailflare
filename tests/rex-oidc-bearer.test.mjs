@@ -154,3 +154,46 @@ test("JWT: without OIDC_JMAP_AUDIENCE no JWT is accepted, and opaque tokens need
 	assert.equal(await jwtApp.app.authenticateApiRequest(env, request(opaque), "jmap"), null);
 	assert.deepEqual(stub.calls, [], "nothing reaches the IdP");
 });
+
+// --- Opaque tokens with introspection: the audience check an opaque token otherwise lacks ---
+test("with introspection configured, an opaque token must be issued to an allowed client", async (t) => {
+	const { env, sqlite } = await fixture(t, { OIDC_INTROSPECTION_CLIENT_ID: "checker", OIDC_INTROSPECTION_CLIENT_SECRET: "s3cret", OIDC_ALLOWED_CLIENTS: "portal" });
+	const [ours, theirs, inactive] = [token(), token(), token()];
+	const issued = { [ours]: { active: true, client_id: "portal" }, [theirs]: { active: true, client_id: "another-app" }, [inactive]: { active: false } };
+	const claims = { sub: "i1", email: "delegate@example.com", email_verified: true };
+	const original = globalThis.fetch;
+	const seen = [];
+	globalThis.fetch = async (url, init) => {
+		if (!String(url).endsWith("/token/introspection")) return Response.json(claims);
+		seen.push(init.headers.Authorization);
+		return Response.json(issued[init.body.get("token")]);
+	};
+	t.after(() => { globalThis.fetch = original; });
+	assert.equal(await app.authenticateApiRequest(env, request(theirs), "jmap"), null);
+	assert.equal(await app.authenticateApiRequest(env, request(inactive), "jmap"), null);
+	assert.equal(sqlite.prepare("SELECT count(*) AS n FROM oidc_identities").get().n, 0);
+	assert.equal((await app.authenticateApiRequest(env, request(ours), "jmap")).userId, "delegate");
+	assert.equal(seen[0], `Basic ${Buffer.from("checker:s3cret").toString("base64")}`);
+});
+
+test("half-configured introspection refuses opaque tokens instead of skipping the check", async (t) => {
+	for (const over of [{ OIDC_INTROSPECTION_CLIENT_ID: "checker", OIDC_ALLOWED_CLIENTS: "portal" }, { OIDC_INTROSPECTION_CLIENT_ID: "checker", OIDC_INTROSPECTION_CLIENT_SECRET: "s3cret" }]) {
+		const { env } = await fixture(t, over);
+		const a = token();
+		const stub = idp({ [a]: { sub: "i2", email: "delegate@example.com", email_verified: true } });
+		assert.equal(await app.authenticateApiRequest(env, request(a), "jmap"), null);
+		assert.deepEqual(stub.calls, []);
+		stub.restore();
+	}
+});
+
+test("a tenant account that requires a second factor takes no provider token; single-tenant is unchanged", async (t) => {
+	const { env, sqlite } = await fixture(t);
+	const a = token();
+	const stub = idp({ [a]: { sub: "f1", email: "delegate@example.com", email_verified: true } });
+	t.after(stub.restore);
+	sqlite.prepare("UPDATE users SET totp_secret = 'JBSWY3DPEHPK3PXP', totp_enabled = 1, require_second_factor = 1 WHERE id = 'delegate'").run();
+	assert.ok(await app.authenticateApiRequest(env, request(a), "jmap"));
+	env.MAILFLARE_TENANT = { id: "t1", host: "mail.example.test", domains: ["example.com"] };
+	assert.equal(await app.authenticateApiRequest(env, request(a), "jmap"), null);
+});

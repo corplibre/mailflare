@@ -10,7 +10,7 @@ const outDir = mkdtempSync(join(root, "tests", ".tmp-tenancy-"));
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
 await build({
-	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts"), storage: join(root, "src/lib/tenancy/storage.ts"), licence: join(root, "tests", "tenancy-licence-entry.ts") },
+	entryPoints: { scope: join(root, "src/lib/tenancy/scope.ts"), managed: join(root, "src/lib/tenancy/managed.ts"), storage: join(root, "src/lib/tenancy/storage.ts"), sso: join(root, "src/lib/tenancy/sso.ts"), licence: join(root, "tests", "tenancy-licence-entry.ts") },
 	outdir: outDir,
 	outExtension: { ".js": ".mjs" },
 	bundle: true,
@@ -23,6 +23,7 @@ const load = (name) => import(pathToFileURL(join(outDir, `${name}.mjs`)).href);
 const { scopeBucket, scopeEmail, scopeQueue, scopeNamespace, scopeRateLimiter, holdMessage, TENANT_HEADER, TENANT_QUEUE_FIELD } = await load("scope");
 const { storageLimitBytes, DEFAULT_STORAGE_LIMIT_MB } = await load("storage");
 const { managedRouteResponse } = await load("managed");
+const { tenantSsoEnv } = await load("sso");
 
 test("every bucket operation stays under the tenant's prefix", async () => {
 	const calls = [];
@@ -205,4 +206,21 @@ test("held raw mail is written again before the orphan sweep could take it", asy
 	await refreshHeldRaw(bucket(8 * day), "one", { rawR2Key: "inbound/a.eml" }, 100 * day);
 	await refreshHeldRaw(bucket(8 * day), "one", { type: "outbound" }, 100 * day);
 	assert.deepEqual(written, ["t/one/inbound/a.eml"]);
+});
+
+test("a tenant shares the platform's provider only once tied to an organization, and never leaks its secret", () => {
+	const platform = { OIDC_ISSUER: "https://idp.example/oidc", OIDC_CLIENT_ID: "platform", OIDC_CLIENT_SECRET: "platform-secret" };
+	const resolve = (settings, from = platform) => tenantSsoEnv(from, settings, "mail.a.example");
+	assert.deepEqual(resolve({}), {}, "nothing is inherited by default");
+	assert.deepEqual(resolve({ OIDC_ORGANIZATION: "org-a" }), { OIDC_ISSUER: platform.OIDC_ISSUER, OIDC_ORGANIZATION: "org-a", OIDC_CLIENT_ID: "platform", OIDC_CLIENT_SECRET: "platform-secret", OIDC_JMAP_AUDIENCE: "https://mail.a.example/jmap" });
+	// The shared issuer without an organization turns everything off, tokens and enrolment included.
+	assert.deepEqual(resolve({ OIDC_ISSUER: `${platform.OIDC_ISSUER}/` }), {});
+	// An issuer of its own takes only the tenant's client, even when that is missing or half given.
+	const moved = { OIDC_ISSUER: "https://idp.customer.example/oidc" };
+	assert.equal(resolve(moved).OIDC_CLIENT_SECRET, undefined);
+	assert.equal(resolve({ ...moved, OIDC_CLIENT_ID: "theirs" }).OIDC_CLIENT_SECRET, undefined);
+	assert.equal(resolve({ ...moved, OIDC_CLIENT_ID: "theirs", OIDC_CLIENT_SECRET: "their-secret" }).OIDC_CLIENT_SECRET, "their-secret");
+	// Its own client on the shared issuer is never mixed with the platform's.
+	assert.equal(resolve({ OIDC_ORGANIZATION: "org-a", OIDC_CLIENT_ID: "theirs" }).OIDC_CLIENT_SECRET, undefined);
+	assert.deepEqual(resolve({ OIDC_ORGANIZATION: "org-a" }, {}), {});
 });

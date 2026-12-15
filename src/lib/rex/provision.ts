@@ -4,13 +4,14 @@ import { getDb } from "@/db";
 import { apiKeys, users } from "@/db/schema";
 import { deviceEnrollments, oidcIdentities } from "@/db/schema/rex";
 import { createDeviceKey } from "@/lib/auth/device-keys";
+import { inOrganization } from "@/lib/auth/sso";
 
 /**
  * MDM-first sign-in: the IdP (Logto) authenticates the person during enrolment, this server verifies
  * that ID token itself and answers with a one-time code, and the mail UI trades the code for a
  * `jmap` device key. No account is ever created here.
  */
-export type ProvisionEnv = CloudflareEnv & { OIDC_ISSUER?: string; OIDC_AUDIENCE?: string; PROVISION_ADMIN_TOKEN?: string };
+export type ProvisionEnv = CloudflareEnv & { OIDC_AUDIENCE?: string; PROVISION_ADMIN_TOKEN?: string };
 
 const CODE_LIFETIME_MS = 10 * 60 * 1000;
 
@@ -32,6 +33,8 @@ export async function verifyIdToken(env: ProvisionEnv, idToken: string, jwks?: P
 	const keys = jwks ? createLocalJWKSet(jwks) : createRemoteJWKSet(new URL(`${issuer}/jwks`));
 	try {
 		const { payload } = await jwtVerify(idToken, keys, { issuer, audience, requiredClaims: ["sub", "exp", "iat"], maxTokenAge: "10m" });
+		// A tenant tied to an organization takes only its members (the client has to ask for the organizations scope).
+		if (env.OIDC_ORGANIZATION && !inOrganization(payload, env.OIDC_ORGANIZATION)) throw new Error("not a member");
 		return { iss: issuer, sub: String(payload.sub), email: String(payload.email ?? "").toLowerCase(), emailVerified: payload.email_verified === true };
 	} catch {
 		throw new ProvisionError(401, "The sign-in token was refused");
@@ -45,6 +48,8 @@ export async function createEnrollment(env: ProvisionEnv, claims: IdClaims, devi
 	const [bound] = await db.select().from(oidcIdentities).where(and(eq(oidcIdentities.issuer, claims.iss), eq(oidcIdentities.subject, claims.sub))).limit(1);
 	const [user] = await db.select().from(users).where(bound ? eq(users.id, bound.userId) : eq(users.email, claims.email)).limit(1);
 	if (!user || user.disabled || user.deletedAt) throw new ProvisionError(403, "No active account for this sign-in");
+	// On a tenant, a device key would be a way around the second step the account asks for.
+	if (env.MAILFLARE_TENANT && typeof env.MAILFLARE_TENANT === "object" && user.requireSecondFactor) throw new ProvisionError(403, "This account requires a second step");
 	if (!bound) {
 		const [other] = await db.select().from(oidcIdentities).where(and(eq(oidcIdentities.issuer, claims.iss), eq(oidcIdentities.userId, user.id))).limit(1);
 		if (other) throw new ProvisionError(403, "This account is linked to a different sign-in");

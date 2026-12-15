@@ -27,10 +27,21 @@ import {
 	submitPasskeyMfa,
 } from "./utils";
 
-export function LoginClient({ adding = false }: { adding?: boolean }) {
+const SSO_ERRORS = {
+  no_account: "sso.noAccount",
+  organization: "sso.noAccount",
+  disabled: "authError.accountDisabled",
+  second_factor: "sso.secondFactor",
+  rate_limited: "sso.failed",
+  failed: "sso.failed",
+} as const;
+
+export function LoginClient({ adding = false, ssoEnabled = false, ssoError }: { adding?: boolean; ssoEnabled?: boolean; ssoError?: string }) {
   const { t } = useLanguage();
   const router = useRouter();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() =>
+    ssoError && Object.hasOwn(SSO_ERRORS, ssoError) ? t(SSO_ERRORS[ssoError as keyof typeof SSO_ERRORS]) : null,
+  );
   const [loading, setLoading] = useState(false);
   const [turnstileReset, setTurnstileReset] = useState(0);
   // Set once the password is accepted for an account with a second factor.
@@ -324,6 +335,18 @@ export function LoginClient({ adding = false }: { adding?: boolean }) {
           <KeyRound className="h-4 w-4" />
           {t("passkey.signIn")}
         </Button>
+        {ssoEnabled && (
+          // A full navigation, not a client route: the answer is a redirect to the identity provider.
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 w-full rounded-full"
+            disabled={loading}
+            onClick={() => window.location.assign("/api/auth/oidc/login")}
+          >
+            {t("sso.signIn")}
+          </Button>
+        )}
         <details className="text-center">
           <summary className="cursor-pointer list-none text-xs font-medium text-neutral-500 underline decoration-neutral-300 underline-offset-2 hover:text-neutral-800 [&::-webkit-details-marker]:hidden">
             {t("passkey.cantUse")}
