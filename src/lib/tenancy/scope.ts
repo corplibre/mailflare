@@ -16,7 +16,31 @@ function unprefixed<T extends object>(object: T, prefix: string): T {
 	});
 }
 
-export function scopeBucket(bucket: R2Bucket, prefix: string): R2Bucket {
+/** A tenant's storage allowance: `require` refuses a write that does not fit, `add` counts one that happened. */
+export type BucketQuota = { require(incoming: number): Promise<void>; add(bytes: number): Promise<void> };
+
+const knownSize = (value: unknown): number => {
+	if (typeof value === "string") return new TextEncoder().encode(value).length;
+	const sized = value as { byteLength?: number; size?: number } | null | undefined;
+	return sized?.byteLength ?? sized?.size ?? 0; // a stream's length is only known once it is stored
+};
+
+export function scopeBucket(bucket: R2Bucket, prefix: string, quota?: BucketQuota): R2Bucket {
+	// Parts occupy nothing the scan can see until the upload completes, so that is when they are counted.
+	const counted = (upload: R2MultipartUpload) => ({
+		key: upload.key.startsWith(prefix) ? upload.key.slice(prefix.length) : upload.key,
+		uploadId: upload.uploadId,
+		async uploadPart(...args: Parameters<R2MultipartUpload["uploadPart"]>) {
+			await quota?.require(knownSize(args[1]));
+			return upload.uploadPart(...args);
+		},
+		async complete(parts: R2UploadedPart[]) {
+			const object = await upload.complete(parts);
+			await quota?.add(object.size);
+			return unprefixed(object, prefix);
+		},
+		abort: () => upload.abort(),
+	}) as unknown as R2MultipartUpload;
 	return {
 		async get(key: string, options?: R2GetOptions) {
 			const object = await bucket.get(prefix + key, options);
@@ -27,7 +51,9 @@ export function scopeBucket(bucket: R2Bucket, prefix: string): R2Bucket {
 			return object && unprefixed(object, prefix);
 		},
 		async put(key: string, value: Parameters<R2Bucket["put"]>[1], options?: R2PutOptions) {
+			await quota?.require(knownSize(value));
 			const object = await bucket.put(prefix + key, value, options);
+			if (object) await quota?.add(object.size);
 			return object && unprefixed(object, prefix);
 		},
 		delete: (key: string | string[]) => bucket.delete(Array.isArray(key) ? key.map((item) => prefix + item) : prefix + key),
@@ -39,8 +65,11 @@ export function scopeBucket(bucket: R2Bucket, prefix: string): R2Bucket {
 				delimitedPrefixes: (result.delimitedPrefixes ?? []).map((item) => item.slice(prefix.length)),
 			};
 		},
-		createMultipartUpload: (key: string, options?: R2MultipartOptions) => bucket.createMultipartUpload(prefix + key, options),
-		resumeMultipartUpload: (key: string, uploadId: string) => bucket.resumeMultipartUpload(prefix + key, uploadId),
+		async createMultipartUpload(key: string, options?: R2MultipartOptions) {
+			await quota?.require(0);
+			return counted(await bucket.createMultipartUpload(prefix + key, options));
+		},
+		resumeMultipartUpload: (key: string, uploadId: string) => counted(bucket.resumeMultipartUpload(prefix + key, uploadId)),
 	} as unknown as R2Bucket;
 }
 
@@ -92,4 +121,24 @@ export function scopeEmail(email: SendEmail, domains: readonly string[], reserve
 			return (email as unknown as { send(value: unknown): Promise<EmailSendResult> }).send(message);
 		},
 	} as unknown as SendEmail;
+}
+
+/** The limiter bindings are the platform's: one tenant's traffic must not spend another's budget. */
+export function scopeRateLimiter(limiter: RateLimit, tenantId: string): RateLimit {
+	return { limit: ({ key }: { key: string }) => limiter.limit({ key: `${tenantId}:${key}` }) } as RateLimit;
+}
+
+/** How long a suspended tenant's queued work waits before it is looked at again. */
+const HELD_DELAY_SECONDS = 3600;
+
+/**
+ * Retrying would dead-letter a suspended tenant's mail after about an hour. Sending a fresh copy instead
+ * holds it for as long as the suspension lasts.
+ */
+export async function holdMessage(queues: Record<"inbound" | "outbound" | "agent", Queue | undefined>, queueName: string, message: Message): Promise<void> {
+	const kind = (["inbound", "outbound", "agent"] as const).find((name) => queueName.endsWith(`-${name}`));
+	const queue = kind && queues[kind];
+	if (!queue) return message.retry({ delaySeconds: 300 });
+	await queue.send(message.body, { delaySeconds: HELD_DELAY_SECONDS });
+	message.ack();
 }

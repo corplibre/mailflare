@@ -13,13 +13,21 @@ The design is adapted from [0xBEEBAD/mailflare](https://github.com/0xBEEBAD/mail
 | Realtime, queues | Object names and messages carry the tenant id |
 | Mail domains | Assigned by the operator; a domain belongs to one tenant |
 | Sending through Cloudflare | Refused unless the sender's domain is assigned to the tenant |
+| Rate limits | Each limiter key carries the tenant id, so budgets are per tenant |
 
 The deployment binds no `DB`, `BUCKET` or `EMAIL`, so code running without a tenant fails instead of reaching shared data. A tenant's env holds only the values listed in `src/lib/tenancy/index.ts`.
 
 ## Deploy
 
+Needs a Workers Paid plan account. Set `CLOUDFLARE_ACCOUNT_ID` so Wrangler cannot pick the wrong account.
+
 1. `cp wrangler.tenant.jsonc.example wrangler.tenant.jsonc` and set `OPERATOR_HOST`.
-2. Create the D1 database `mailflare-control`, the R2 bucket `mailflare-tenants` and the queues named in the file.
+2. Create the resources, and put the `database_id` the first command prints under `d1_databases` in the file:
+   ```
+   npx wrangler d1 create mailflare-control
+   npx wrangler r2 bucket create mailflare-tenants
+   for q in inbound inbound-dlq outbound agent; do npx wrangler queues create mailflare-tenants-$q; done
+   ```
 3. `npx wrangler d1 migrations apply CONTROL --remote -c wrangler.tenant.jsonc`
 4. `node scripts/deploy-tenants.mjs` (it refuses code that is not committed and pushed; see Source offer).
 5. `npx wrangler secret put OPERATOR_TOKEN -c wrangler.tenant.jsonc` (32 characters or more).
@@ -39,13 +47,29 @@ The administrator, its domain and mailbox are created on the tenant's first requ
 | `GET /tenants` | List tenants |
 | `PATCH /tenants/:id` | `name`, `status` (`active` or `suspended`), `domains`, `settings` |
 | `DELETE /tenants/:id` | Delete a suspended tenant's database and files |
+| `GET /tenants/:id/database`, `/files`, `/files/<key>` | Export (see below) |
 
-`settings` takes `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS` and `PROVISION_ADMIN_TOKEN`, plus two limits:
+`settings` takes `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JMAP_AUDIENCE`, `OIDC_ALLOWED_CLIENTS` and `PROVISION_ADMIN_TOKEN`, plus three limits:
 
 - `DAILY_RECIPIENT_LIMIT`: recipients per UTC day through Cloudflare Email Sending (default `500`). Mail sent with the tenant's own Resend or SES key is not counted.
+- `STORAGE_LIMIT_MB`: files and database together (default `10240`). A full tenant gets `507` on uploads and its inbound mail is rejected as "Mailbox full". `GET /tenants` reports `storageBytes`.
 - `SHARED_AI`: `"true"` lets the tenant use the operator's Workers AI (off by default).
 
 A change reaches every isolate within 15 seconds.
+
+The storage total grows with each write and is recomputed from a scan about hourly (every five minutes when the tenant is near its limit), so deleted files free room after the next scan. Mail and jobs already accepted are always stored, so these, database growth and one upload can take a tenant past its limit.
+
+## Suspension
+
+A suspended tenant's hosts answer `503` and its scheduled jobs do not run. New inbound mail is refused with a temporary error. Work already queued is sent back to the queue every hour until the tenant is active again, so it is not lost, and queued outbound mail goes out on resumption.
+
+## Export
+
+```
+OPERATOR_URL=https://<operator host> OPERATOR_TOKEN=… node scripts/tenant-export.mjs <tenant id> <empty directory>
+```
+
+It saves `database.json` (every table, in the format of the app's backup restore) and every file under `files/`. The copy holds password and API key hashes and sessions, so protect it accordingly. It works for suspended tenants. Loading an export into a single-tenant install has not been tested. Cloudflare also keeps point-in-time history of each Durable Object database; no operator command for it exists yet.
 
 ## Source offer (AGPL-3.0)
 
@@ -57,10 +81,17 @@ Licensing works as on a normal install and is per tenant: each tenant activates 
 
 ## Not covered
 
-- Backup and restore are closed to tenants. There is no per-tenant export yet.
-- No per-tenant limit on storage. Rate limiters are shared.
-- Scheduled jobs run tenant by tenant in one invocation; watch this as the number of tenants grows.
+- Backup and restore are closed to tenants, and there is no command to import an export back.
+- Scheduled jobs and storage scans run tenant by tenant in one invocation; watch this as the number of tenants grows.
 - A request already in flight on another isolate can recreate an empty database for a just-deleted tenant. Tenant ids are never reused.
+
+## Check a real deployment
+
+```
+OPERATOR_URL=https://<operator host> OPERATOR_TOKEN=… node scripts/tenant-smoke.mjs <test tenant host> <test mail domain>
+```
+
+It creates a throwaway tenant on a host and domain already routed to the Worker, checks sign-in, the source offer, the export and suspension, and deletes it. Mail delivery needs DNS and Email Routing and is checked by hand: send to `admin@<test mail domain>` and reply from it, with `--keep` so the tenant stays.
 
 ## Test
 

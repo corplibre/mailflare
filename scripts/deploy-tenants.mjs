@@ -2,6 +2,7 @@
 // running version to be available to them: this refuses to deploy code that is not committed and published.
 import { execFileSync, spawnSync } from "node:child_process";
 
+if (!process.env.CLOUDFLARE_ACCOUNT_ID) throw new Error("Set CLOUDFLARE_ACCOUNT_ID to the account that should hold the tenants.");
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
 if (git("status", "--porcelain")) throw new Error("Commit every change first: /source links to the deployed commit.");
 git("fetch", "--quiet", "origin");
