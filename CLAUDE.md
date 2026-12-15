@@ -211,7 +211,7 @@ Mailbox content authorization goes through `src/lib/mailboxes/access.ts` (`getMa
 
 ### Licensing gates branding
 
-Pro/Team keys are validated against Paymug (`src/lib/licenses/`); only a one-way key hash is stored. `getLicenseEntitlements` is the gate, and in this fork it opens everything: account management (any number of accounts), shared mailboxes, forwarding and custom branding need no license (operator decisions of 2026-12-15, #9, #10, #11 and the one that opened forwarding and branding).
+Pro/Team keys are validated against Paymug (`src/lib/licenses/`); only a one-way key hash is stored. `getLicenseEntitlements` is the gate, and in this fork it opens everything: account management (any number of accounts), shared mailboxes, forwarding and custom branding need no license (operator decisions of 2026-12-15, #9, #10, #11 and the one that opened forwarding and branding). The "Upgrade" pill (`LicenseIndicator`) renders nothing and the Licenses entry is out of the admin menu, so no screen nudges toward a purchase; `/licenses` and its API still work for an administrator who opens the URL.
 
 ### Self-update
 
