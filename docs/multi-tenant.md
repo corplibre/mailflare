@@ -122,7 +122,7 @@ Tenants use a modified version over a network, so section 13 requires offering t
 
 ## Licences
 
-A tenant needs no licence key: every licensed feature (more accounts with no seat limit, shared mailboxes, forwarding, custom branding) is on, and licence activation is closed. This is the operator's decision for this deployment only (2026-12-15), made under the AGPL-3.0. A single-tenant install (`worker.ts`) is gated as before.
+A tenant needs no licence key: every licensed feature (more accounts with no seat limit, shared mailboxes, forwarding, custom branding) is on, and licence activation is closed. This is the operator's decision for this deployment only (2026-12-15), made under the AGPL-3.0. A single-tenant install (`worker.ts`) has the same features open (decided 2026-12-15, after the tenant build); only the licence screens and activation remain.
 
 ## Not covered
 

@@ -1,5 +1,5 @@
-// Checks what a single-tenant install without a key may do: more accounts and shared mailboxes yes,
-// forwarding and custom branding no.
+// Checks what a single-tenant install without a key may do: more accounts, shared mailboxes, forwarding
+// and custom branding, all without a licence.
 //
 //   npm run build
 //   node scripts/single-tenant-gate-e2e.mjs [tenant export directory]
@@ -104,16 +104,18 @@ try {
 	assert.equal(seats.limit, null);
 	const secondId = accounts.find((item) => item.email === "second@single.test").id;
 	const forwarded = await call(`/api/accounts/${secondId}`, { name: "second", role: "user", disabled: false, canManageMailboxes: false, forwardingEmail: "elsewhere@example.net" }, "PATCH");
-	assert.equal(forwarded.status, 403, `${forwarded.status} ${await forwarded.text()}`);
-	assert.ok(forwarding.status >= 400, `own forwarding: ${forwarding.status}`);
-	console.log("ok   forwarding still needs a licence");
+	// Past the licence gate the change still asks for a verification code (401), which is not a licence refusal.
+	const forwardedText = await forwarded.text();
+	assert.ok(forwarded.status !== 403 && !/licen[sc]e/i.test(forwardedText), `${forwarded.status} ${forwardedText}`);
+	assert.notEqual(forwarding.status, 403, `own forwarding: ${forwarding.status}`);
+	console.log("ok   forwarding needs no licence");
 
 	const branding = new FormData();
 	branding.set("appName", "Renamed");
 	const branded = await fetch(`${origin}/api/branding`, { method: "PUT", headers: { origin, cookie }, body: branding });
-	assert.ok(branded.status >= 400, `branding: ${branded.status}`);
-	assert.ok(!(await (await call("/api/branding")).text()).includes("Renamed"));
-	console.log("ok   custom branding still needs a licence");
+	assert.equal(branded.status, 200, `branding: ${branded.status} ${await branded.clone().text()}`);
+	assert.ok((await (await call("/api/branding")).text()).includes("Renamed"));
+	console.log("ok   custom branding needs no licence");
 
 	const shared = await call("/api/mailboxes", { type: "shared", localPart: "team", domainId: domains[0].id, displayName: "Team" });
 	assert.equal(shared.status, 200, await shared.clone().text());
