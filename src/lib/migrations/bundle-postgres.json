@@ -705,6 +705,14 @@
         "CREATE TABLE \"device_enrollments\" (\n\t\"code_sha256\" text PRIMARY KEY NOT NULL,\n\t\"user_id\" text NOT NULL REFERENCES \"users\"(\"id\") ON DELETE cascade,\n\t\"device_ref\" text NOT NULL,\n\t\"device_name\" text NOT NULL,\n\t\"expires_at\" bigint NOT NULL,\n\t\"used_at\" bigint,\n\t\"api_key_id\" text\n);",
         "CREATE INDEX \"device_enrollments_ref_idx\" ON \"device_enrollments\" USING btree (\"device_ref\");"
       ]
+    },
+    {
+      "name": "0044_directory_books.sql",
+      "statements": [
+        "CREATE TABLE \"directory_entries\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"extension\" text DEFAULT '' NOT NULL,\n\t\"department_id\" text DEFAULT '' NOT NULL,\n\t\"phone\" text DEFAULT '' NOT NULL,\n\t\"email\" text DEFAULT '' NOT NULL,\n\t\"kind\" text DEFAULT 'person' NOT NULL,\n\t\"body\" text NOT NULL,\n\t\"etag\" text NOT NULL,\n\t\"size\" integer NOT NULL,\n\t\"updated_at\" bigint NOT NULL\n);",
+        "CREATE TABLE \"directory_departments\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"updated_at\" bigint NOT NULL\n);",
+        "CREATE TABLE \"directory_state\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"rev\" bigint DEFAULT 0 NOT NULL,\n\t\"updated_at\" bigint NOT NULL\n);"
+      ]
     }
   ]
 }
