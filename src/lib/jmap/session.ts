@@ -1,6 +1,7 @@
 import { CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
 import { isPersonalAccount } from "./accounts";
 import type { AccessibleMailbox, JmapContext } from "./types";
+import { CALENDAR_ACCOUNT_CAPABILITY, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CONTACTS_ACCOUNT_CAPABILITY } from "./groupware";
 import { vapidCapability } from "@/lib/rex/jmap-push";
 
 /** Origin clients should use for JMAP: the configured APP_URL, else the origin the request arrived on. */
@@ -34,9 +35,11 @@ export function buildSession(ctx: JmapContext, sessionState: string, mailboxes: 
 			},
 			[CAPABILITY_MAIL]: {},
 			[CAPABILITY_SUBMISSION]: {},
+			[CAPABILITY_CALENDARS]: {},
+			[CAPABILITY_CONTACTS]: {},
 			...vapidCapability(ctx.env),
 		},
-		accounts: Object.fromEntries(mailboxes.map((mailbox) => [mailbox.id, {
+		accounts: Object.fromEntries(mailboxes.map((mailbox, index) => [mailbox.id, {
 			name: mailbox.displayName ? `${mailbox.displayName} <${mailbox.localPart}@${mailbox.hostname}>` : `${mailbox.localPart}@${mailbox.hostname}`,
 			isPersonal: isPersonalAccount(ctx, mailbox),
 			isReadOnly: mailbox.permission === "read_only",
@@ -50,9 +53,11 @@ export function buildSession(ctx: JmapContext, sessionState: string, mailboxes: 
 					mayCreateTopLevelMailbox: mailbox.permission === "full_access",
 				},
 				...(mailbox.permission === "read_only" ? {} : { [CAPABILITY_SUBMISSION]: { maxDelayedSend: 0, submissionExtensions: {} } }),
+				// Calendars and contacts are the login's own: only its primary personal account carries them.
+				...(index === 0 && isPersonalAccount(ctx, mailbox) ? { [CAPABILITY_CALENDARS]: CALENDAR_ACCOUNT_CAPABILITY, [CAPABILITY_CONTACTS]: CONTACTS_ACCOUNT_CAPABILITY } : {}),
 			},
 		}])),
-		primaryAccounts: mailboxes.length ? { [CAPABILITY_MAIL]: mailboxes[0].id, ...(mailboxes[0].permission === "read_only" ? {} : { [CAPABILITY_SUBMISSION]: mailboxes[0].id }) } : {},
+		primaryAccounts: mailboxes.length ? { [CAPABILITY_MAIL]: mailboxes[0].id, ...(isPersonalAccount(ctx, mailboxes[0]) ? { [CAPABILITY_CALENDARS]: mailboxes[0].id, [CAPABILITY_CONTACTS]: mailboxes[0].id } : {}), ...(mailboxes[0].permission === "read_only" ? {} : { [CAPABILITY_SUBMISSION]: mailboxes[0].id }) } : {},
 		username: ctx.auth.email,
 		apiUrl: `${base}/api`,
 		downloadUrl: `${base}/download/{accountId}/{blobId}/{name}?type={type}`,

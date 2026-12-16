@@ -5,6 +5,7 @@ import { mailboxChanges, mailboxGet, mailboxQuery, mailboxSet } from "./mailboxe
 import { emailChanges, emailGet, emailImport, emailQuery, emailQueryChanges, emailSet, emailUnsupported, searchSnippetGet, threadChanges, threadGet } from "./emails";
 import { emailSubmissionChanges, emailSubmissionGet, emailSubmissionQuery, emailSubmissionSet, identityChanges, identityGet, identitySet } from "./identities";
 import { getEmailState } from "./state";
+import { CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, GROUPWARE_METHODS } from "./groupware";
 import { CAPABILITY_WEBPUSH_VAPID, pushSubscriptionGet, pushSubscriptionSet } from "@/lib/rex/jmap-push";
 import type { JmapContext, JmapInvocation, JmapMethodHandler, JmapRequest, JmapResponse } from "./types";
 
@@ -36,9 +37,10 @@ const METHODS: Record<string, JmapMethodHandler> = {
 	"EmailSubmission/changes": emailSubmissionChanges,
 	"EmailSubmission/queryChanges": async () => ({ type: "cannotCalculateChanges" }),
 	"EmailSubmission/set": emailSubmissionSet,
+	...GROUPWARE_METHODS,
 };
 
-export const SUPPORTED_CAPABILITIES = new Set([CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, CAPABILITY_WEBPUSH_VAPID]);
+export const SUPPORTED_CAPABILITIES = new Set([CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, CAPABILITY_WEBPUSH_VAPID, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS]);
 
 /** Every IETF JMAP capability lives in this namespace, including optional extensions. */
 const JMAP_CAPABILITY_NAMESPACE = "urn:ietf:params:jmap:";

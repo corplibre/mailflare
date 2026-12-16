@@ -120,6 +120,18 @@ export async function loadCalendarByNames(env: Env, userId: string, names: strin
 	return bodies ? withStored(env, userId, resources) : resources;
 }
 
+/** The visible resources with these event ids (JMAP addresses events by id, not by href name), with their overrides. */
+export async function loadCalendarByIds(env: Env, userId: string, ids: string[]): Promise<CalendarResource[]> {
+	const found: CalendarResource[] = [];
+	for (let i = 0; i < ids.length; i += CALENDAR_CHUNK) {
+		const rows = await joined(env)
+			.where(and(eq(calendarEvents.userId, userId), isMaster, visible, inArray(calendarEvents.id, ids.slice(i, i + CALENDAR_CHUNK))))
+			.orderBy(asc(calendarEvents.id));
+		found.push(...rows.map(toResource));
+	}
+	return withOverrides(env, userId, found);
+}
+
 /**
  * The resource served under a name whether or not it is visible: a PUT onto the name of a hidden (cancelled, declined)
  * resource replaces it, and DELETE removes it. Without the stored body and overrides: a write replaces both.

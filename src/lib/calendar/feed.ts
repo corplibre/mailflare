@@ -61,7 +61,7 @@ function monthDayRule(day: number): string {
 	return `BYMONTHDAY=${Array.from({ length: day - 27 }, (_, index) => 28 + index).join(",")};BYSETPOS=-1`;
 }
 
-function recurrenceRule(event: FeedEvent, zone: string | null): string | null {
+export function recurrenceRule(event: FeedEvent, zone: string | null): string | null {
 	if (event.repeat === "none") return null;
 	if (event.repeat === "custom") return event.rrule ? `RRULE:${event.rrule.replace(/^RRULE:/i, "").replace(/[\u0000-\u001f\u007f]/g, "")}` : null;
 	const parts: string[] = [];
