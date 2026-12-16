@@ -3,6 +3,10 @@ import { liveCardNames, listCards, loadCardBodies, loadCardMetaByNames, MAX_CARD
 import { deleteCard, putCard } from "@/lib/dav/card-write";
 import { readComponent } from "@/lib/dav/content-lines";
 import { ensureSeeded } from "@/lib/dav/contact-seed";
+import { getDb } from "@/db";
+import { directoryEntries } from "@/db/schema";
+import { asc, inArray } from "drizzle-orm";
+import { COMPANY_BOOK, listDirectoryBooks } from "@/lib/dav/directory";
 import { JmapError, unsupportedFilter } from "../errors";
 import type { JmapContext, JmapMethodHandler } from "../types";
 import { applyPatch, checkWrite, collectionChanges, collectionSettings, collectionState, davContext, invalid, page, pick, requestedIds, requireDav, runSet, SetFail } from "./common";
@@ -37,8 +41,20 @@ export const addressBookGet: JmapMethodHandler = async (ctx, args) => {
 		shareWith: null,
 		myRights: { mayRead: true, mayWrite: true, mayShare: false, mayDelete: false },
 	};
-	const list = !ids || ids.includes(BOOK_ID) ? [pick(book, args.properties)] : [];
-	return { accountId: ctx.accountId, state: await stateOf(ctx), list, notFound: (ids ?? []).filter((id) => id !== BOOK_ID) };
+	// The company directory (company-wide and per-department books, pushed from the ledger) is read-only.
+	const directory = (await listDirectoryBooks(ctx.env)).map((entry, index) => ({
+		id: entry.name,
+		name: entry.displayName,
+		description: null,
+		sortOrder: index + 1,
+		isDefault: false,
+		isSubscribed: true,
+		shareWith: null,
+		myRights: { mayRead: true, mayWrite: false, mayShare: false, mayDelete: false },
+	}));
+	const books = [book, ...directory];
+	const list = (ids ? books.filter((entry) => ids.includes(entry.id)) : books).map((entry) => pick(entry, args.properties));
+	return { accountId: ctx.accountId, state: await stateOf(ctx), list, notFound: (ids ?? []).filter((id) => !books.some((entry) => entry.id === id)) };
 };
 
 export const addressBookSet: JmapMethodHandler = async (ctx, args) => {
@@ -83,6 +99,32 @@ function parsedCard(card: Card) {
 	return component && { component, object: readCard(component) };
 }
 
+/** Directory cards are addressed as `d-<ledger id>` so they cannot collide with a stored card's id. */
+const DIRECTORY_ID = "d-";
+type DirectoryCard = CardMeta & { body: string; books: string[] };
+
+async function directoryCards(ctx: JmapContext, ids?: string[]): Promise<DirectoryCard[]> {
+	const books = await listDirectoryBooks(ctx.env);
+	if (!books.length) return [];
+	const raw = ids?.filter((id) => id.startsWith(DIRECTORY_ID)).map((id) => id.slice(DIRECTORY_ID.length));
+	if (ids && !raw?.length) return [];
+	const db = getDb(ctx.env);
+	const rows = await (raw ? db.select().from(directoryEntries).where(inArray(directoryEntries.id, raw)) : db.select().from(directoryEntries)).orderBy(asc(directoryEntries.name));
+	const byDepartment = new Map(books.filter((book) => book.departmentId).map((book) => [book.departmentId, book.name]));
+	return rows.map((row) => ({
+		id: `${DIRECTORY_ID}${row.id}`,
+		name: `${row.id}.vcf`,
+		uid: row.id,
+		fn: row.name,
+		emails: row.email ? [row.email.toLowerCase()] : [],
+		version: "3.0" as const,
+		size: row.size,
+		updatedAt: row.updatedAt,
+		body: row.body,
+		books: [COMPANY_BOOK, ...(row.departmentId && byDepartment.has(row.departmentId) ? [byDepartment.get(row.departmentId) as string] : [])],
+	}));
+}
+
 const cardObject = (card: Card, object: JsCard): JsCard => ({ ...object, id: card.id, uid: card.uid, addressBookIds: { [BOOK_ID]: true } });
 
 export const contactCardGet: JmapMethodHandler = async (ctx, args) => {
@@ -93,12 +135,16 @@ export const contactCardGet: JmapMethodHandler = async (ctx, args) => {
 		if (all.length > 200) throw new JmapError("requestTooLarge", "Ask for cards by id");
 		ids = all.map((card) => card.id);
 	}
-	const byId = new Map((await loadCards(ctx, ids)).map((card) => [card.id, card]));
+	const byId = new Map((await loadCards(ctx, ids.filter((id) => !id.startsWith(DIRECTORY_ID)))).map((card) => [card.id, card]));
+	const directory = new Map((await directoryCards(ctx, ids)).map((card) => [card.id, card]));
 	const list: JsCard[] = [];
 	for (const id of ids) {
 		const card = byId.get(id);
 		const parsed = card && parsedCard(card);
 		if (card && parsed) list.push(pick(cardObject(card, parsed.object), args.properties));
+		const entry = directory.get(id);
+		const component = entry && readComponent(entry.body, "VCARD");
+		if (entry && component) list.push(pick({ ...readCard(component), id: entry.id, uid: entry.uid, addressBookIds: Object.fromEntries(entry.books.map((book) => [book, true])) }, args.properties));
 	}
 	const found = new Set(list.map((card) => card.id));
 	return { accountId: ctx.accountId, state: await stateOf(ctx), list, notFound: ids.filter((id) => !found.has(id)) };
@@ -106,7 +152,9 @@ export const contactCardGet: JmapMethodHandler = async (ctx, args) => {
 
 type Condition = Record<string, unknown>;
 
-function matcher(filter: unknown, depth = 0): { needsBody: boolean; test: (card: CardMeta & { body?: string }) => boolean } {
+type Candidate = CardMeta & { body?: string; books?: string[] };
+
+function matcher(filter: unknown, depth = 0): { needsBody: boolean; test: (card: Candidate) => boolean } {
 	if (filter === null || filter === undefined) return { needsBody: false, test: () => true };
 	if (typeof filter !== "object" || depth > 5) throw unsupportedFilter("filter");
 	const node = filter as Condition;
@@ -119,9 +167,9 @@ function matcher(filter: unknown, depth = 0): { needsBody: boolean; test: (card:
 		throw unsupportedFilter(String(node.operator));
 	}
 	let needsBody = false;
-	const tests = Object.entries(node).map(([key, value]): ((card: CardMeta & { body?: string }) => boolean) => {
+	const tests = Object.entries(node).map(([key, value]): ((card: Candidate) => boolean) => {
 		const wanted = String(value).toLowerCase();
-		if (key === "inAddressBook") return () => value === BOOK_ID;
+		if (key === "inAddressBook") return (c) => (c.books ?? [BOOK_ID]).includes(String(value));
 		if (key === "uid") return (c) => c.uid === value;
 		if (key === "email") return (c) => c.emails.some((email) => email.includes(wanted));
 		if (key === "name") return (c) => c.fn.toLowerCase().includes(wanted);
@@ -141,12 +189,13 @@ export const contactCardQuery: JmapMethodHandler = async (ctx, args) => {
 	const sort = (args.sort ?? []) as Array<{ property: string; isAscending?: boolean }>;
 	if (sort.some((item) => !["name", "name/given", "name/surname"].includes(item.property))) throw new JmapError("unsupportedSort");
 	const match = matcher(args.filter);
-	let cards: (CardMeta & { body?: string })[] = await allCards(ctx);
+	let cards: Candidate[] = await allCards(ctx);
 	if (match.needsBody) {
 		const loaded: Card[] = [];
 		for (let i = 0; i < cards.length; i += 80) loaded.push(...(await loadCardBodies(ctx.env, ctx.auth.userId, cards.slice(i, i + 80))));
 		cards = loaded;
 	}
+	cards = [...cards, ...(await directoryCards(ctx))];
 	const direction = sort[0]?.isAscending === false ? -1 : 1;
 	const ids = cards.filter(match.test).sort((a, b) => direction * a.fn.localeCompare(b.fn) || a.id.localeCompare(b.id)).map((card) => card.id);
 	return page(ctx, args, ids, await stateOf(ctx));
