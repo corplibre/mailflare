@@ -135,6 +135,13 @@ export async function findUidConflict(env: Env, userId: string, uid: string, exc
 	return rows.map(toResource).find((resource) => resource.uid === uid);
 }
 
+/** The user's resources behind some event ids, hidden ones (an unanswered invitation, a declined event) included. Without overrides and bodies. */
+export async function loadCalendarByIds(env: Env, userId: string, ids: string[]): Promise<CalendarResource[]> {
+	if (!ids.length) return [];
+	const rows = await joined(env).where(and(eq(calendarEvents.userId, userId), isMaster, inArray(calendarEvents.id, ids)));
+	return rows.map(toResource);
+}
+
 /** Visible resources in id order after `after`, one more than `limit` so the caller can tell it was cut. Without overrides: `withOverrides` adds them to the rows that need them. */
 export async function listCalendar(env: Env, userId: string, limit: number, where?: ReturnType<typeof and>, after?: string): Promise<CalendarResource[]> {
 	const rows = await joined(env)

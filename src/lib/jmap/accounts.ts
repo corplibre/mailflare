@@ -25,5 +25,5 @@ export async function contextForAccount(ctx: JmapContext, accountId: string): Pr
 	if (accountId === ctx.accountId) return ctx;
 	const mailbox = (await listJmapMailboxes(ctx)).find((row) => row.id === accountId);
 	if (!mailbox) return null;
-	return { ...ctx, accountId: mailbox.id, accountMailboxId: mailbox.id, auth: { ...ctx.auth, mailboxIds: [mailbox.id] }, memo: ctx.memo === null ? null : {} };
+	return { ...ctx, accountId: mailbox.id, accountMailboxId: mailbox.id, keyRestricted: ctx.keyRestricted ?? ctx.auth.mailboxIds !== null, auth: { ...ctx.auth, mailboxIds: [mailbox.id] }, memo: ctx.memo === null ? null : {} };
 }
