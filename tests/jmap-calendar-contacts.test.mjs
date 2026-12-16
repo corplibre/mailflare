@@ -16,6 +16,7 @@ const { app, newDatabase } = await loadApp("jmap-calendar-contacts", `
 	export { generateAppPassword } from "./src/lib/api-keys.ts";
 	export { registerInboundInvite } from "./src/lib/calendar/invite-store.ts";
 	export { FileBucket } from "./server/runtime/file-bucket.ts";
+	export { applyDirectoryPush } from "./src/lib/dav/directory.ts";
 `, {
 	// No mail leaves a test: what would be sent is collected, and an address in `failing` is refused.
 	mocks: {
@@ -312,4 +313,34 @@ test("one request cannot spend more D1 queries than a Worker invocation has: the
 	assert.equal(refused.type, "forbidden");
 	assert.equal(env.sent.length, 0);
 	assert.equal((await ok("alice", "CalendarEvent/query", {})).ids.length, 0);
+});
+
+test("the company directory shows as read-only address books: company-wide and per department", async (t) => {
+	const w = await world(t);
+	const before = await w.ok("alice", "AddressBook/get", {});
+	assert.deepEqual(before.list.map((book) => book.id), ["default"]);
+	await app.applyDirectoryPush(w.env, {
+		rev: 1,
+		organization: "RE-X",
+		departments: [{ id: "sales", name: "営業部" }],
+		entries: [
+			{ id: "a1", name: "佐藤 花子", extension: "1002", departmentId: "sales", email: "hanako@corp.test", kind: "agent" },
+			{ id: "m1", name: "代表", extension: "9000", kind: "main" },
+		],
+	});
+	const books = await w.ok("alice", "AddressBook/get", {});
+	assert.deepEqual(books.list.map((book) => book.id), ["default", "directory", "directory-sales"]);
+	assert.equal(books.list[1].name, "全社の電話帳");
+	assert.ok(books.list.slice(1).every((book) => book.myRights.mayWrite === false && book.myRights.mayRead === true && book.isDefault === false));
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "directory" } })).ids.sort(), ["d-a1", "d-m1"]);
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "directory-sales" } })).ids, ["d-a1"]);
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "default" } })).ids, [], "directory people are not in the personal book");
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { text: "1002" } })).ids, ["d-a1"], "found by extension");
+	const got = await w.ok("alice", "ContactCard/get", { ids: ["d-a1", "d-nope"] });
+	assert.equal(got.list[0].name.full, "佐藤 花子");
+	assert.deepEqual(got.list[0].addressBookIds, { directory: true, "directory-sales": true });
+	assert.ok(Object.values(got.list[0].phones).some((phone) => phone.number === "1002"));
+	assert.deepEqual(got.notFound, ["d-nope"]);
+	const refused = await w.ok("alice", "ContactCard/set", { update: { "d-a1": { name: { full: "x" } } }, destroy: ["d-m1"] });
+	assert.ok(refused.notUpdated["d-a1"] && refused.notDestroyed["d-m1"], "the directory cannot be edited or removed");
 });
