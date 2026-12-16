@@ -111,6 +111,8 @@ interface CloudflareEnv {
 	VAPID_PRIVATE_KEY?: string;
 	/** Contact URI for VAPID, e.g. mailto:admin@example.com or https://mail.example.com. */
 	VAPID_SUBJECT?: string;
+	/** Comma-separated origins of a push relay (e.g. https://push.example.com). A JMAP PushSubscription whose url is `<origin>/api/push/jmap/<id>` gets plain JSON StateChange posts (Stalwart-style) for apps that deliver through the relay (FCM, UnifiedPush). */
+	PUSH_RELAY_URLS?: string;
 }
 
 /** Multi-tenant deployment (worker.tenant.ts). Unset on a normal install. */

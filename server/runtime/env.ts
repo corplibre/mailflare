@@ -87,6 +87,7 @@ export function createNodeRuntime(): NodeRuntime {
 		VAPID_PUBLIC_KEY: optional("VAPID_PUBLIC_KEY"),
 		VAPID_PRIVATE_KEY: optional("VAPID_PRIVATE_KEY"),
 		VAPID_SUBJECT: optional("VAPID_SUBJECT"),
+		PUSH_RELAY_URLS: optional("PUSH_RELAY_URLS"),
 		// Documented in .env.docker.example / docs/deploy-docker.md and read from env by the app. Without
 		// them here they never reached the code (INBOUND_REQUIRE_SIGNED_HEADERS=1 stayed off).
 		INBOUND_REQUIRE_SIGNED_HEADERS: optional("INBOUND_REQUIRE_SIGNED_HEADERS"),
