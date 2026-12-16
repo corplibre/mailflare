@@ -14,6 +14,25 @@ export function vapidCapability(env: CloudflareEnv): Record<string, unknown> {
 	return applicationServerKey ? { [CAPABILITY_WEBPUSH_VAPID]: { applicationServerKey } } : {};
 }
 
+/** A push relay the operator named in PUSH_RELAY_URLS: it takes the plain JMAP push body (RFC 8620 §7.2), no Web Push keys. */
+export function isRelayEndpoint(env: CloudflareEnv, endpoint: string): boolean {
+	try {
+		const url = new URL(endpoint);
+		const origins = (env.PUSH_RELAY_URLS ?? "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean);
+		return origins.includes(url.origin) && url.pathname.startsWith("/api/push/jmap/");
+	} catch {
+		return false;
+	}
+}
+
+/** One push to a subscription: plain JSON to a relay, an encrypted VAPID Web Push to a browser push service. */
+async function deliver(env: CloudflareEnv, sub: { url: string; p256dh: string; auth: string }, payload: string): Promise<Response | null> {
+	if (isRelayEndpoint(env, sub.url)) {
+		return fetch(sub.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, signal: AbortSignal.timeout(10_000) }).catch(() => null);
+	}
+	return sendEncryptedWebPush(env, { endpoint: sub.url, p256dh: sub.p256dh, auth: sub.auth }, payload);
+}
+
 const MAX_LIFETIME_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_PER_KEY = 5;
 
@@ -56,12 +75,13 @@ export const pushSubscriptionSet: JmapMethodHandler = async (ctx, args) => {
 		const deviceClientId = typeof value.deviceClientId === "string" ? value.deviceClientId.slice(0, 200) : "";
 		// Only known push services: the server POSTs to this URL.
 		// Name only what is actually wrong: clients word their error message after these properties.
-		const invalid = [
+		const viaRelay = isRelayEndpoint(ctx.env, url);
+		const invalid = viaRelay ? (deviceClientId ? [] : ["deviceClientId"]) : [
 			...(deviceClientId ? [] : ["deviceClientId"]),
 			...(isSupportedPushEndpoint(url) ? [] : ["url"]),
 			...(keys?.p256dh && keys.auth && hasValidPushKeys({ p256dh: keys.p256dh, auth: keys.auth }) ? [] : ["keys"]),
 		];
-		if (invalid.length || !keys?.p256dh || !keys.auth) {
+		if (invalid.length || (!viaRelay && (!keys?.p256dh || !keys.auth))) {
 			notCreated[creationId] = { type: "invalidProperties", properties: invalid };
 			continue;
 		}
@@ -72,11 +92,11 @@ export const pushSubscriptionSet: JmapMethodHandler = async (ctx, args) => {
 		}
 		const row = {
 			id: newId("psub"), userId: ctx.auth.userId, apiKeyId: ctx.auth.keyId, deviceClientId, url,
-			p256dh: keys.p256dh, auth: keys.auth, verificationCode: crypto.randomUUID(), verified: false,
+			p256dh: keys?.p256dh ?? "", auth: keys?.auth ?? "", verificationCode: crypto.randomUUID(), verified: false,
 			types: Array.isArray(value.types) ? JSON.stringify(value.types) : null, expiresAt: expiry(value.expires),
 		};
 		await ctx.db.insert(subs).values(row);
-		const response = await sendEncryptedWebPush(ctx.env, { endpoint: url, p256dh: row.p256dh, auth: row.auth }, JSON.stringify({ "@type": "PushVerification", pushSubscriptionId: row.id, verificationCode: row.verificationCode }));
+		const response = await deliver(ctx.env, row, JSON.stringify({ "@type": "PushVerification", pushSubscriptionId: row.id, verificationCode: row.verificationCode }));
 		if (!response?.ok) console.warn(`JMAP push verification not delivered (${response?.status ?? "no VAPID key"})`);
 		created[creationId] = { id: row.id, expires: new Date(row.expiresAt).toISOString() };
 	}
@@ -118,7 +138,7 @@ export async function sendJmapPush(env: CloudflareEnv, userIds: string[], mailbo
 	await Promise.allSettled(rows.map(async (row) => {
 		if (row.scoped && !allowed?.has(row.keyId)) return;
 		if (row.types && !(JSON.parse(row.types) as string[]).includes("EmailDelivery")) return;
-		const response = await sendEncryptedWebPush(env, { endpoint: row.url, p256dh: row.p256dh, auth: row.auth }, JSON.stringify({ "@type": "StateChange", changed: { [row.userId]: { EmailDelivery: state } } }));
+		const response = await deliver(env, row, JSON.stringify({ "@type": "StateChange", changed: { [row.userId]: { EmailDelivery: state } } }));
 		if (response?.status === 404 || response?.status === 410) await db.delete(subs).where(eq(subs.id, row.id));
 		else console.log(`JMAP push ${response?.status ?? "skipped"}`);
 	}));
