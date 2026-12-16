@@ -42,6 +42,7 @@ export function createNodeRuntime(): NodeRuntime {
 		OUTBOUND_QUEUE: outboundQueue,
 		AGENT_QUEUE: agentQueue,
 		AI_MODEL: optional("AI_MODEL"),
+		DIRECTORY_INGEST_TOKEN: optional("DIRECTORY_INGEST_TOKEN"),
 		AI_BASE_URL: optional("AI_BASE_URL"),
 		AI_API_KEY: optional("AI_API_KEY"),
 		MCP_ENCRYPTION_KEY: optional("MCP_ENCRYPTION_KEY"),
