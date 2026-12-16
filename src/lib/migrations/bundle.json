@@ -1132,6 +1132,14 @@
         "ALTER TABLE `dav_collections` ADD `seed_started_at` integer;",
         "ALTER TABLE `dav_collections` ADD `seed_cursor` text;"
       ]
+    },
+    {
+      "name": "0119_directory_books.sql",
+      "statements": [
+        "CREATE TABLE `directory_entries` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`extension` text DEFAULT '' NOT NULL,\n\t`department_id` text DEFAULT '' NOT NULL,\n\t`phone` text DEFAULT '' NOT NULL,\n\t`email` text DEFAULT '' NOT NULL,\n\t`kind` text DEFAULT 'person' NOT NULL,\n\t`body` text NOT NULL,\n\t`etag` text NOT NULL,\n\t`size` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n);",
+        "CREATE TABLE `directory_departments` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`name` text NOT NULL,\n\t`updated_at` integer NOT NULL\n);",
+        "CREATE TABLE `directory_state` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`rev` integer DEFAULT 0 NOT NULL,\n\t`updated_at` integer NOT NULL\n);"
+      ]
     }
   ]
 }
