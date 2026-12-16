@@ -3,6 +3,8 @@ import { getDb } from "@/db";
 import { authenticateApiRequest, hasScope } from "@/lib/api/key-auth";
 import { allowAppPasswordGuess, basicPassword } from "@/lib/auth/app-passwords";
 import { LIMITS } from "./constants";
+import { davRights } from "./dav/common";
+import { offersDirectory } from "./dav/principals";
 import { corsHeaders, JmapError, problemResponse } from "./errors";
 import { readBlob, storeUpload } from "./blobs";
 import { parsePingSeconds, tryDecodeURIComponent } from "./request-utils";
@@ -51,7 +53,7 @@ export async function handleJmapRequest(request: Request, env: CloudflareEnv): P
 	const ctx: JmapContext = { env, db: getDb(env), auth, accountId: auth.userId, origin: jmapOrigin(env, request), createdIds: {} };
 
 	if (path === "/jmap/session" && request.method === "GET") {
-		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx), await listAccounts(ctx))), { headers: JSON_HEADERS });
+		return new Response(JSON.stringify(buildSession(ctx, await sessionState(ctx), await listAccounts(ctx), { calendars: await davRights(ctx, "calendars"), contacts: await davRights(ctx, "contacts"), directory: await offersDirectory(ctx) })), { headers: JSON_HEADERS });
 	}
 
 	if (path === "/jmap/api" && request.method === "POST") {

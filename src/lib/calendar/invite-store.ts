@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
-import { calendarEventOverrides, calendarEvents, calendarInviteTombstones, calendarOccurrenceResponses, users } from "@/db/schema";
+import { calendarEventOverrides, calendarEvents, calendarInviteTombstones, calendarOccurrenceResponses, users, davCalendarObjects } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { inviteAttendeeAddresses, inviteRepeat, parseInvite, type ParsedInvite } from "./invite";
@@ -244,9 +244,12 @@ const REPLY_STATUS: Record<string, string> = { ACCEPTED: "accepted", TENTATIVE: 
  * occurrence (RECURRENCE-ID) is stored per occurrence; anything about the event as a whole updates the guest map.
  */
 async function applyInviteReply(env: CloudflareEnv, userId: string, senderAddress: string, invite: ParsedInvite): Promise<void> {
-	if (!invite.uid.endsWith("@mailflare")) return;
 	const db = getDb(env);
-	const eventId = invite.uid.slice(0, -"@mailflare".length);
+	// Mailflare's own UID is `<event id>@mailflare`; an event a calendar app created keeps the app's UID (dav_calendar_objects).
+	const eventId = invite.uid.endsWith("@mailflare")
+		? invite.uid.slice(0, -"@mailflare".length)
+		: (await db.select({ id: davCalendarObjects.id }).from(davCalendarObjects).where(and(eq(davCalendarObjects.userId, userId), eq(davCalendarObjects.uid, invite.uid))).limit(1))[0]?.id;
+	if (!eventId) return;
 	const [event] = await db.select().from(calendarEvents).where(and(eq(calendarEvents.id, eventId), eq(calendarEvents.userId, userId))).limit(1);
 	if (!event) return;
 	let guests: string[] = [];

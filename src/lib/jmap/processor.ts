@@ -1,9 +1,12 @@
 import { contextForAccount } from "./accounts";
-import { CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
+import { CAPABILITY_AVAILABILITY, CAPABILITY_PRINCIPALS, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, LIMITS } from "./constants";
 import { JmapError } from "./errors";
 import { mailboxChanges, mailboxGet, mailboxQuery, mailboxSet } from "./mailboxes";
 import { emailChanges, emailGet, emailImport, emailQuery, emailQueryChanges, emailSet, emailUnsupported, searchSnippetGet, threadChanges, threadGet } from "./emails";
 import { emailSubmissionChanges, emailSubmissionGet, emailSubmissionQuery, emailSubmissionSet, identityChanges, identityGet, identitySet } from "./identities";
+import { calendarChanges, calendarEventChanges, calendarEventGet, calendarEventParse, calendarEventQuery, calendarEventSet, calendarGet, calendarSet } from "./dav/calendars";
+import { addressBookChanges, addressBookGet, addressBookSet, contactCardChanges, contactCardGet, contactCardQuery, contactCardSet } from "./dav/contacts";
+import { principalGet, principalGetAvailability, principalQuery } from "./dav/principals";
 import { getEmailState } from "./state";
 import { CAPABILITY_WEBPUSH_VAPID, pushSubscriptionGet, pushSubscriptionSet } from "@/lib/rex/jmap-push";
 import type { JmapContext, JmapInvocation, JmapMethodHandler, JmapRequest, JmapResponse } from "./types";
@@ -36,9 +39,29 @@ const METHODS: Record<string, JmapMethodHandler> = {
 	"EmailSubmission/changes": emailSubmissionChanges,
 	"EmailSubmission/queryChanges": async () => ({ type: "cannotCalculateChanges" }),
 	"EmailSubmission/set": emailSubmissionSet,
+	"Principal/get": principalGet,
+	"Principal/query": principalQuery,
+	"Principal/getAvailability": principalGetAvailability,
+	"Calendar/get": calendarGet,
+	"Calendar/set": calendarSet,
+	"Calendar/changes": calendarChanges,
+	"CalendarEvent/get": calendarEventGet,
+	"CalendarEvent/query": calendarEventQuery,
+	"CalendarEvent/queryChanges": async () => ({ type: "cannotCalculateChanges" }),
+	"CalendarEvent/set": calendarEventSet,
+	"CalendarEvent/changes": calendarEventChanges,
+	"CalendarEvent/parse": calendarEventParse,
+	"AddressBook/get": addressBookGet,
+	"AddressBook/set": addressBookSet,
+	"AddressBook/changes": addressBookChanges,
+	"ContactCard/get": contactCardGet,
+	"ContactCard/query": contactCardQuery,
+	"ContactCard/queryChanges": async () => ({ type: "cannotCalculateChanges" }),
+	"ContactCard/set": contactCardSet,
+	"ContactCard/changes": contactCardChanges,
 };
 
-export const SUPPORTED_CAPABILITIES = new Set([CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, CAPABILITY_WEBPUSH_VAPID]);
+export const SUPPORTED_CAPABILITIES = new Set([CAPABILITY_CORE, CAPABILITY_MAIL, CAPABILITY_SUBMISSION, CAPABILITY_CALENDARS, CAPABILITY_CONTACTS, CAPABILITY_PRINCIPALS, CAPABILITY_AVAILABILITY, CAPABILITY_WEBPUSH_VAPID]);
 
 /** Every IETF JMAP capability lives in this namespace, including optional extensions. */
 const JMAP_CAPABILITY_NAMESPACE = "urn:ietf:params:jmap:";
@@ -93,7 +116,7 @@ function resolveCreatedIds(args: Record<string, unknown>, createdIds: Record<str
 const SLOW_REQUEST_MS = 200;
 
 /** Calls that cannot change mailboxes or move the state, so later calls may reuse what they looked up. */
-const READ_ONLY_METHOD = /\/(get|query|changes|queryChanges)$|^Core\/echo$/;
+const READ_ONLY_METHOD = /\/(get|query|changes|queryChanges|getAvailability)$|^CalendarEvent\/parse$|^Core\/echo$/;
 
 /** What a call asked for, without ids, filters' values or content. */
 function describeCall(name: string, args: Record<string, unknown>, ms: number) {

@@ -1,6 +1,10 @@
 export const CAPABILITY_CORE = "urn:ietf:params:jmap:core";
 export const CAPABILITY_MAIL = "urn:ietf:params:jmap:mail";
 export const CAPABILITY_SUBMISSION = "urn:ietf:params:jmap:submission";
+export const CAPABILITY_CALENDARS = "urn:ietf:params:jmap:calendars";
+export const CAPABILITY_CONTACTS = "urn:ietf:params:jmap:contacts";
+export const CAPABILITY_PRINCIPALS = "urn:ietf:params:jmap:principals";
+export const CAPABILITY_AVAILABILITY = "urn:ietf:params:jmap:principals:availability";
 
 export const LIMITS = {
 	// A Vercel function refuses request bodies over 4.5 MB, and JMAP clients upload straight to the app.

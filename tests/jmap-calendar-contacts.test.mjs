@@ -1,0 +1,315 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { loadApp } from "./helpers/real-db.mjs";
+
+const { app, newDatabase } = await loadApp("jmap-calendar-contacts", `
+	export { buildSession } from "./src/lib/jmap/session.ts";
+	export { listAccounts } from "./src/lib/jmap/accounts.ts";
+	export { processRequest } from "./src/lib/jmap/processor.ts";
+	export { davRights } from "./src/lib/jmap/dav/common.ts";
+	export { offersDirectory } from "./src/lib/jmap/dav/principals.ts";
+	export { handleDavRequest } from "./src/lib/dav/handler.ts";
+	export { clearDavEnabledCache } from "./src/lib/dav/settings.ts";
+	export { generateAppPassword } from "./src/lib/api-keys.ts";
+	export { registerInboundInvite } from "./src/lib/calendar/invite-store.ts";
+	export { FileBucket } from "./server/runtime/file-bucket.ts";
+`, {
+	// No mail leaves a test: what would be sent is collected, and an address in `failing` is refused.
+	mocks: {
+		"@/lib/email/send": `export async function sendEmail(env, input) {
+			const to = [input.to].flat()[0];
+			if (env.failing?.includes(to)) throw new Error("refused");
+			env.sent.push({ from: input.from, to, subject: input.subject, ics: new TextDecoder().decode(input.attachments[0].content) });
+			return { messageId: "m" };
+		}`,
+	},
+});
+
+const buckets = mkdtempSync(join(tmpdir(), "jmap-dav-"));
+after(() => rmSync(buckets, { recursive: true, force: true }));
+
+// Fictitious people: alice and bob share corp.test; mallory runs another organisation on other.test.
+const SEED = `
+	INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES
+		('alice', 'alice@corp.test', 'x', 'Alice Example', 'admin', 1),
+		('bob', 'bob@corp.test', 'x', 'Bob Example', 'user', 1),
+		('mallory', 'mallory@other.test', 'x', 'Mallory Example', 'user', 1);
+	INSERT INTO domains (id, user_id, hostname, zone_id, status, created_at) VALUES ('d1', 'alice', 'corp.test', 'z1', 'active', 1), ('d2', 'mallory', 'other.test', 'z2', 'active', 1);
+	INSERT INTO mailboxes (id, user_id, domain_id, local_part, type, use_all_domains, created_at) VALUES
+		('mb-alice', 'alice', 'd1', 'alice', 'personal', 0, 1),
+		('mb-bob', 'bob', 'd1', 'bob', 'personal', 0, 1),
+		('mb-mallory', 'mallory', 'd2', 'mallory', 'personal', 0, 1);
+	UPDATE app_settings SET dav_enabled = 1, dav_contacts_enabled = 1 WHERE id = 'default';
+`;
+
+async function world(t, { directory = "corp.test,other.test" } = {}) {
+	app.clearDavEnabledCache();
+	const { env, sqlite, db } = await newDatabase(t, SEED);
+	Object.assign(env, { BUCKET: new app.FileBucket(mkdtempSync(join(buckets, "b-"))), DIRECTORY_DOMAINS: directory, sent: [] });
+	const auth = (id, over = {}) => {
+		const domain = id === "mallory" ? "other.test" : "corp.test";
+		return { keyKind: "app", keyId: "k", userId: id, email: `${id}@${domain}`, scopes: ["jmap", "dav"], mailboxIds: null, user: { id, email: `${id}@${domain}`, name: id, role: "user", calendarEnabled: true, timeZone: "Asia/Tokyo" }, ...over };
+	};
+	const context = (id, over) => ({ env, db, accountId: id, origin: "https://mail.corp.test", createdIds: {}, auth: auth(id, over) });
+	const call = async (id, method, args = {}, over) => (await app.processRequest(context(id, over), { using: ["urn:ietf:params:jmap:core"], methodCalls: [[method, { accountId: `mb-${id}`, ...args }, "c"]] })).methodResponses[0];
+	const ok = async (id, method, args) => {
+		const [name, result] = await call(id, method, args);
+		assert.equal(name, method, JSON.stringify(result));
+		return result;
+	};
+	const create = async (id, type, value, args = {}) => {
+		const result = await ok(id, `${type}/set`, { create: { n: value }, ...args });
+		assert.ok(result.created.n, JSON.stringify(result.notCreated));
+		return result.created.n;
+	};
+	const update = async (id, type, object, patch, args = {}) => {
+		const result = await ok(id, `${type}/set`, { update: { [object]: patch }, ...args });
+		assert.deepEqual(result.notUpdated, {});
+	};
+	const get = async (id, type, object) => (await ok(id, `${type}/get`, { ids: [object] })).list[0];
+	return { env, sqlite, db, context, call, ok, create, update, get };
+}
+
+async function davClient(w, user) {
+	const key = await app.generateAppPassword();
+	w.sqlite.prepare("INSERT INTO api_keys (id, user_id, name, prefix, key_hash, key_sha256, kind, scopes, created_at) VALUES (?, ?, 'phone', ?, ?, ?, 'app', '[\"dav\"]', 1)").run(`k-${user}`, user, key.prefix, key.hash, key.sha256);
+	return async (method, path, body, headers = {}) => {
+		const response = await app.handleDavRequest(new Request(`https://mail.corp.test${path}`, { method, body, headers: { Authorization: `Basic ${Buffer.from(`x:${key.fullKey}`).toString("base64")}`, ...headers } }), w.env);
+		return { status: response.status, text: (await response.text()).replace(/\r\n /g, "") };
+	};
+}
+
+const EVENT = { "@type": "Event", title: "Planning", start: "2027-03-02T10:00:00", timeZone: "Asia/Tokyo", duration: "PT1H", calendarIds: { default: true } };
+const guests = (...emails) => ({
+	organizerCalendarAddress: "mailto:alice@corp.test",
+	participants: Object.fromEntries([
+		["o", { "@type": "Participant", calendarAddress: "mailto:alice@corp.test", roles: { owner: true }, participationStatus: "accepted" }],
+		...emails.map((email, i) => [`g${i}`, { "@type": "Participant", calendarAddress: `mailto:${email}`, roles: { attendee: true }, participationStatus: "needs-action", expectReply: true }]),
+	]),
+});
+
+test("calendar and contacts are offered on the login's own account only, with the DAV permissions", async (t) => {
+	const w = await world(t);
+	const session = async (over) => {
+		const ctx = w.context("alice", over);
+		return app.buildSession(ctx, "s", await app.listAccounts(ctx), { calendars: await app.davRights(ctx, "calendars"), contacts: await app.davRights(ctx, "contacts"), directory: await app.offersDirectory(ctx) });
+	};
+	const full = await session();
+	for (const name of ["calendars", "contacts", "principals", "principals:availability"]) assert.ok(full.capabilities[`urn:ietf:params:jmap:${name}`], name);
+	assert.equal(full.primaryAccounts["urn:ietf:params:jmap:calendars"], "mb-alice");
+	for (const over of [{ scopes: ["jmap"] }, { mailboxIds: ["mb-alice"] }]) {
+		assert.equal((await session(over)).capabilities["urn:ietf:params:jmap:calendars"], undefined, JSON.stringify(over));
+		assert.equal((await w.call("alice", "CalendarEvent/get", { ids: [] }, over))[1].type, "accountNotSupportedByMethod");
+		assert.equal((await w.call("alice", "ContactCard/get", { ids: [] }, over))[1].type, "accountNotSupportedByMethod");
+	}
+	assert.equal((await w.call("alice", "Calendar/get", { ids: null }, { scopes: ["jmap"], keyKind: "device" }))[0], "Calendar/get", "a signed-in person");
+});
+
+test("an event made over JMAP is the CalDAV event, and an update keeps what JMAP does not know", async (t) => {
+	const w = await world(t);
+	const dav = await davClient(w, "alice");
+	const since = (await w.ok("alice", "CalendarEvent/get", { ids: [] })).state;
+	const made = await w.create("alice", "CalendarEvent", { ...EVENT, description: "notes", locations: { l: { "@type": "Location", name: "Room 1" } }, alerts: { a: { "@type": "Alert", trigger: { "@type": "OffsetTrigger", offset: "-PT15M" }, action: "display" } } });
+	assert.equal(made.utcStart, "2027-03-02T01:00:00Z");
+	const path = `/dav/calendars/alice/default/`;
+	const report = await dav("REPORT", path, `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`, { Depth: "1", "Content-Type": "application/xml" });
+	assert.equal(report.status, 207, report.text);
+	assert.match(report.text, /SUMMARY:Planning/);
+	assert.match(report.text, /TRIGGER:-PT15M/);
+	const href = /<D:href>([^<]+\.ics)<\/D:href>/.exec(report.text)[1];
+
+	// A CalDAV client adds properties of its own; JMAP then changes the title.
+	const body = (await dav("GET", href)).text.replace("SUMMARY:Planning", "SUMMARY:Planning\r\nX-VENDOR-NOTE:keep me\r\nGEO:35.0;139.0").replace(/\r?\n/g, "\r\n");
+	assert.equal((await dav("PUT", href, body, { "Content-Type": "text/calendar" })).status, 204);
+	await w.update("alice", "CalendarEvent", made.id, { title: "Planning v2" });
+	const after = (await dav("GET", href)).text;
+	for (const line of ["SUMMARY:Planning v2", "X-VENDOR-NOTE:keep me", "GEO:35.0;139.0", "LOCATION:Room 1", "DESCRIPTION:notes", "DTSTART;TZID=Asia/Tokyo:20270302T100000"]) assert.ok(after.includes(line), `${line}\n${after}`);
+	assert.equal((await w.get("alice", "CalendarEvent", made.id)).title, "Planning v2");
+	assert.deepEqual((await w.ok("alice", "CalendarEvent/changes", { sinceState: since })).created, [made.id]);
+
+	// A series with one occurrence moved and one removed.
+	await w.update("alice", "CalendarEvent", made.id, { recurrenceRule: { frequency: "weekly", count: 4 } });
+	await w.update("alice", "CalendarEvent", made.id, { "recurrenceOverrides/2027-03-09T10:00:00": { start: "2027-03-09T15:00:00" }, "recurrenceOverrides/2027-03-16T10:00:00": { excluded: true } });
+	const series = await w.get("alice", "CalendarEvent", made.id);
+	assert.equal(series.recurrenceRule.count, 4);
+	assert.equal(series.recurrenceOverrides["2027-03-09T10:00:00"].start, "2027-03-09T15:00:00");
+	assert.deepEqual(series.recurrenceOverrides["2027-03-16T10:00:00"], { excluded: true });
+	const inRange = (after, before) => w.ok("alice", "CalendarEvent/query", { timeZone: "Asia/Tokyo", filter: { after, before } });
+	assert.deepEqual((await inRange("2027-03-09T00:00:00", "2027-03-10T00:00:00")).ids, [made.id]);
+	assert.deepEqual((await inRange("2027-03-16T00:00:00", "2027-03-17T00:00:00")).ids, []);
+
+	await w.ok("alice", "CalendarEvent/set", { destroy: [made.id] });
+	assert.equal((await dav("GET", href)).status, 404);
+	assert.deepEqual((await w.ok("alice", "CalendarEvent/query", {})).ids, []);
+});
+
+test("what cannot be kept is refused, never silently dropped", async (t) => {
+	const w = await world(t);
+	for (const value of [{ ...EVENT, links: { a: { href: "https://example.test" } } }, { ...EVENT, "@type": "Task" }, { ...EVENT, recurrenceRule: { frequency: "hourly" } }, { ...EVENT, calendarIds: { other: true } }]) {
+		assert.equal((await w.ok("alice", "CalendarEvent/set", { create: { n: value } })).notCreated.n.type, "invalidProperties", JSON.stringify(value));
+	}
+	assert.equal((await w.ok("alice", "Calendar/set", { create: { n: { name: "Private" } } })).notCreated.n.type, "forbidden");
+	assert.equal((await w.ok("alice", "CalendarEvent/set", { update: { h333333: {} } })).notUpdated.h333333.type, "invalidProperties");
+});
+
+test("a contact made over JMAP is the CardDAV card, and an update keeps what JMAP does not know", async (t) => {
+	const w = await world(t);
+	const dav = await davClient(w, "alice");
+	const made = await w.create("alice", "ContactCard", { "@type": "Card", version: "1.0", uid: "urn:uuid:11111111-1111-1111-1111-111111111111", addressBookIds: { default: true }, name: { components: [{ kind: "given", value: "Dana" }, { kind: "surname", value: "Sample" }] }, emails: { e: { address: "dana@example.test", contexts: { work: true } } }, phones: { p: { number: "+81 3 0000 0000", features: { mobile: true } } } });
+	const list = await dav("PROPFIND", "/dav/addressbooks/alice/default/", undefined, { Depth: "1" });
+	const href = [...list.text.matchAll(/<D:href>([^<]+\.vcf)<\/D:href>/g)].map((m) => m[1])[0];
+	assert.ok(href, list.text);
+	const body = (await dav("GET", href)).text;
+	assert.match(body, /FN:Dana Sample/);
+	assert.equal((await dav("PUT", href, body.replace("END:VCARD", "item1.X-CUSTOM:keep me\r\nitem2.EMAIL:second@example.test\r\nitem2.X-ABLABEL:Club\r\nPHOTO;ENCODING=b;TYPE=JPEG:/9j/AAAA\r\nEND:VCARD"), { "Content-Type": "text/vcard" })).status, 204);
+	const seen = await w.get("alice", "ContactCard", made.id);
+	assert.equal(Object.keys(seen.emails).length, 2);
+	assert.match(seen.media.m1.uri, /^data:image\/jpeg;base64,/);
+	await w.update("alice", "ContactCard", made.id, { "emails/e1/address": "dana2@example.test", notes: { n: { note: "met at the fair" } } });
+	const after = (await dav("GET", href)).text;
+	for (const line of ["item1.X-CUSTOM:keep me", "item2.EMAIL:second@example.test", "item2.X-ABLABEL:Club", "PHOTO;ENCODING=b", "dana2@example.test", "NOTE:met at the fair", "FN:Dana Sample"]) assert.ok(after.includes(line), `${line}\n${after}`);
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { text: "fair" } })).ids, [made.id]);
+	await w.ok("alice", "ContactCard/set", { destroy: [made.id] });
+	assert.equal((await dav("GET", href)).status, 404);
+});
+
+test("another user's events and cards cannot be read, changed, removed or found", async (t) => {
+	const w = await world(t);
+	const event = await w.create("alice", "CalendarEvent", EVENT);
+	const card = await w.create("alice", "ContactCard", { name: { full: "Secret Person" } });
+	for (const [type, object] of [["CalendarEvent", event], ["ContactCard", card]]) {
+		assert.deepEqual((await w.ok("bob", `${type}/get`, { ids: [object.id] })).notFound, [object.id]);
+		const set = await w.ok("bob", `${type}/set`, { update: { [object.id]: { title: "x" } }, destroy: [object.id] });
+		assert.equal(set.notUpdated[object.id].type, "notFound");
+		assert.equal(set.notDestroyed[object.id].type, "notFound");
+		assert.deepEqual((await w.ok("bob", `${type}/query`, {})).ids, []);
+		assert.equal((await w.call("bob", `${type}/get`, { accountId: "mb-alice", ids: [object.id] }))[1].type, "accountNotFound");
+	}
+	assert.deepEqual((await w.ok("bob", "CalendarEvent/query", { filter: { uid: event.uid } })).ids, []);
+});
+
+test("invitations: request, change and cancellation go out by mail only when asked", async (t) => {
+	const w = await world(t);
+	await w.create("alice", "CalendarEvent", { ...EVENT, ...guests("bob@corp.test") });
+	assert.equal(w.env.sent.length, 0);
+	const made = await w.create("alice", "CalendarEvent", { ...EVENT, ...guests("bob@corp.test", "guest@example.test") }, { sendSchedulingMessages: true });
+	assert.deepEqual(w.env.sent.map((m) => [m.from, m.to]), [["alice@corp.test", "bob@corp.test"], ["alice@corp.test", "guest@example.test"]]);
+	assert.match(w.env.sent[0].ics, /METHOD:REQUEST/);
+	assert.doesNotMatch(w.env.sent[0].ics, /VALARM|SCHEDULE-STATUS/);
+	w.env.sent.length = 0;
+	await w.update("alice", "CalendarEvent", made.id, { start: "2027-03-02T13:00:00" }, { sendSchedulingMessages: true });
+	assert.equal(w.env.sent.length, 2);
+	assert.match(w.env.sent[0].ics, /SEQUENCE:1/);
+	w.env.sent.length = 0;
+	await w.ok("alice", "CalendarEvent/set", { destroy: [made.id], sendSchedulingMessages: true });
+	assert.equal(w.env.sent.length, 2);
+	assert.match(w.env.sent[0].ics, /METHOD:CANCEL/);
+
+	// A failed delivery is reported, not claimed as sent.
+	w.env.failing = ["guest@example.test"];
+	const partly = await w.create("alice", "CalendarEvent", { ...EVENT, ...guests("guest@example.test") }, { sendSchedulingMessages: true });
+	assert.deepEqual(partly.schedulingFailed, ["guest@example.test"]);
+	assert.deepEqual(Object.values(partly.participants).find((p) => p.email === "guest@example.test").scheduleStatus, ["5.1"]);
+	// A key that may not send mail cannot make the server send it, and nothing is stored.
+	const before = (await w.ok("alice", "CalendarEvent/query", {})).ids.length;
+	const [name, error] = await w.call("alice", "CalendarEvent/set", { sendSchedulingMessages: true, create: { n: { ...EVENT, ...guests("bob@corp.test") } } }, { keyKind: "legacy", scopes: ["jmap", "calendar:write"] });
+	assert.ok(name === "error" && error.type === "forbidden", JSON.stringify(error));
+	assert.equal((await w.ok("alice", "CalendarEvent/query", {})).ids.length, before);
+});
+
+async function deliverMail(w, { userId, mailboxId, from, ics }) {
+	const messageId = `msg-${Math.random().toString(36).slice(2)}`;
+	w.sqlite.prepare("INSERT INTO messages (id, user_id, mailbox_id, direction, from_addr, to_addr, subject, status, created_at) VALUES (?, ?, ?, 'inbound', ?, ?, 'Invitation', 'received', 1)").run(messageId, userId, mailboxId, from, `${userId}@corp.test`);
+	const content = new TextEncoder().encode(ics);
+	await w.env.BUCKET.put(`att/${messageId}`, content);
+	w.sqlite.prepare("INSERT INTO message_attachments (id, message_id, filename, content_type, size, r2_key, created_at) VALUES (?, ?, 'invite.ics', 'text/calendar', ?, ?, 1)").run(`att-${messageId}`, messageId, content.byteLength, `att/${messageId}`);
+	await app.registerInboundInvite(w.env, { userId, mailboxId, messageId, senderAddress: from, attachments: [{ filename: "invite.ics", type: "text/calendar", content: content.buffer }] });
+}
+
+test("invitations: the guest finds it, answers, and the organizer's copy shows the answer", async (t) => {
+	const w = await world(t);
+	const made = await w.create("alice", "CalendarEvent", { ...EVENT, ...guests("bob@corp.test") }, { sendSchedulingMessages: true });
+	await deliverMail(w, { userId: "bob", mailboxId: "mb-bob", from: "alice@corp.test", ics: w.env.sent[0].ics });
+	// Unanswered: not on the calendar, but found by its UID as a client does from the mail.
+	assert.deepEqual((await w.ok("bob", "CalendarEvent/query", {})).ids, []);
+	const [id] = (await w.ok("bob", "CalendarEvent/query", { filter: { uid: made.uid } })).ids;
+	assert.ok(id, "found by uid");
+	const invitation = await w.get("bob", "CalendarEvent", id);
+	assert.equal(invitation.uid, made.uid);
+	assert.equal(invitation.isOrigin, false);
+	const [me, mine] = Object.entries(invitation.participants).find(([, p]) => p.email === "bob@corp.test");
+	assert.equal(mine.participationStatus, "needs-action");
+	w.env.sent.length = 0;
+	await w.update("bob", "CalendarEvent", id, { [`participants/${me}/participationStatus`]: "accepted" }, { sendSchedulingMessages: true });
+	assert.deepEqual(w.env.sent.map((m) => [m.from, m.to]), [["bob@corp.test", "alice@corp.test"]]);
+	assert.match(w.env.sent[0].ics, /METHOD:REPLY[\s\S]*PARTSTAT=ACCEPTED/);
+	assert.deepEqual((await w.ok("bob", "CalendarEvent/query", {})).ids, [id]);
+	assert.equal(Object.values((await w.get("bob", "CalendarEvent", id)).participants).find((p) => p.email === "bob@corp.test").participationStatus, "accepted");
+
+	await deliverMail(w, { userId: "alice", mailboxId: "mb-alice", from: "bob@corp.test", ics: w.env.sent[0].ics });
+	const organizers = await w.get("alice", "CalendarEvent", made.id);
+	assert.equal(Object.values(organizers.participants).find((p) => p.email === "bob@corp.test").participationStatus, "accepted");
+});
+
+test("free/busy: colleagues of the same organisation see times only; others and other tenants see nothing", async (t) => {
+	const w = await world(t);
+	const secret = { ...EVENT, title: "SECRET-TITLE", description: "SECRET-DESC", privacy: "private", locations: { l: { name: "SECRET-PLACE" } }, ...guests("secret-guest@example.test") };
+	await w.create("alice", "CalendarEvent", secret);
+	await w.create("alice", "CalendarEvent", { ...EVENT, start: "2027-03-02T10:30:00" });
+	await w.create("alice", "CalendarEvent", { ...EVENT, start: "2027-03-02T14:00:00", freeBusyStatus: "free" });
+	await w.create("alice", "CalendarEvent", { ...EVENT, start: "2027-03-02T16:00:00", status: "tentative" });
+	await w.create("alice", "CalendarEvent", { ...EVENT, start: "2027-03-01T09:00:00", recurrenceRule: { frequency: "daily", count: 3 } });
+	const window = { id: "mb-alice", utcStart: "2027-03-02T00:00:00Z", utcEnd: "2027-03-03T00:00:00Z" };
+	const answer = await w.ok("bob", "Principal/getAvailability", window);
+	assert.deepEqual(answer.list, [
+		// The daily 09:00 meeting touches the two that follow: one block, their edges not shown.
+		{ utcStart: "2027-03-02T00:00:00Z", utcEnd: "2027-03-02T02:30:00Z", busyStatus: "confirmed", event: null },
+		{ utcStart: "2027-03-02T07:00:00Z", utcEnd: "2027-03-02T08:00:00Z", busyStatus: "tentative", event: null },
+	]);
+	const wire = JSON.stringify(answer) + JSON.stringify(await w.ok("bob", "Principal/get", { ids: null }));
+	assert.doesNotMatch(wire, /SECRET|secret-guest|Planning/);
+	assert.doesNotMatch(wire, /mallory/);
+	const found = await w.ok("bob", "Principal/query", { filter: { email: "alice@corp.test" } });
+	assert.deepEqual(found.ids, ["mb-alice"]);
+
+	// Another tenant: an id from outside reads the same as one that does not exist.
+	assert.deepEqual((await w.ok("mallory", "Principal/get", { ids: ["mb-alice", "mb-bob"] })).list, []);
+	for (const id of ["mb-alice", "nobody"]) assert.equal((await w.call("mallory", "Principal/getAvailability", { ...window, id }))[1].type, "notFound");
+	assert.equal((await w.call("mallory", "Principal/getAvailability", { ...window, accountId: "mb-alice" }))[1].type, "accountNotFound");
+});
+
+test("free/busy is off unless the domain is listed", async (t) => {
+	for (const directory of [undefined, "", "elsewhere.test"]) {
+		const w = await world(t, { directory: directory ?? "" });
+		assert.equal(await app.offersDirectory(w.context("bob")), false);
+		assert.equal((await w.call("bob", "Principal/query", {}))[1].type, "forbidden");
+		assert.equal((await w.call("bob", "Principal/getAvailability", { id: "mb-alice", utcStart: "2027-03-02T00:00:00Z", utcEnd: "2027-03-03T00:00:00Z" }))[1].type, "forbidden");
+	}
+});
+
+test("one request cannot spend more D1 queries than a Worker invocation has: the rest is refused, not half done", async (t) => {
+	const { ok, call, env, context } = await world(t);
+	const cards = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`c${i}`, { name: { full: `Person ${i}` } }]));
+	const first = await ok("alice", "ContactCard/set", { create: cards });
+	assert.equal(Object.keys(first.created).length, 47);
+	assert.equal(Object.keys(first.notCreated).length, 53);
+	assert.equal(first.notCreated.c99.type, "rateLimit");
+
+	// The calls of one request share the budget.
+	const some = (from) => ({ accountId: "mb-alice", create: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`n${from + i}`, { name: { full: `Other ${from + i}` } }])) });
+	const both = await app.processRequest(context("alice"), { using: ["urn:ietf:params:jmap:core"], methodCalls: [["ContactCard/set", some(0), "a"], ["ContactCard/set", some(40), "b"]] });
+	assert.equal(Object.keys(both.methodResponses[1][1].created).length, 7);
+
+	const guests = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`g${i}`, { calendarAddress: `mailto:guest${i}@example.test`, roles: { attendee: true } }]));
+	const [name, refused] = await call("alice", "CalendarEvent/set", {
+		sendSchedulingMessages: true,
+		create: { e: { title: "All hands", start: "2026-12-20T10:00:00", timeZone: "Asia/Tokyo", duration: "PT1H", organizerCalendarAddress: "mailto:alice@corp.test", participants: guests } },
+	});
+	assert.equal(name, "error", JSON.stringify(refused));
+	assert.equal(refused.type, "forbidden");
+	assert.equal(env.sent.length, 0);
+	assert.equal((await ok("alice", "CalendarEvent/query", {})).ids.length, 0);
+});

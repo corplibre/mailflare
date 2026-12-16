@@ -28,6 +28,8 @@ export type JmapContext = {
 	env: CloudflareEnv;
 	db: AppDatabase;
 	auth: ApiAuthResult;
+	/** Set on an account-scoped context: whether the credential itself is limited to some mailboxes. */
+	keyRestricted?: boolean;
 	accountId: string;
 	/**
 	 * Set when the call addresses one Mailflare mailbox as its own JMAP account (RFC 8620 §1.6.2): the mailbox

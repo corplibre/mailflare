@@ -60,7 +60,7 @@ function locate(pathname: string, userId: string): Target | null {
 
 type DavUser = { id: string; email: string; name: string };
 
-async function userAddresses(env: CloudflareEnv, user: DavUser): Promise<string[]> {
+export async function userAddresses(env: CloudflareEnv, user: DavUser): Promise<string[]> {
 	const owned = await getDb(env)
 		.select({ localPart: mailboxes.localPart, hostname: domains.hostname })
 		.from(mailboxes)
