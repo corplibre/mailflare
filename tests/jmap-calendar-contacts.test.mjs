@@ -336,6 +336,8 @@ test("the company directory shows as read-only address books: company-wide and p
 	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "directory-sales" } })).ids, ["d-a1"]);
 	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "default" } })).ids, [], "directory people are not in the personal book");
 	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { text: "1002" } })).ids, ["d-a1"], "found by extension");
+	// Adding a participant (PTT, broadcast): pick from the directory by name or department, without knowing a number.
+	for (const text of ["花子", "営業"]) assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { operator: "AND", conditions: [{ inAddressBook: "directory" }, { text }] } })).ids, ["d-a1"], `found by ${text}`);
 	const got = await w.ok("alice", "ContactCard/get", { ids: ["d-a1", "d-nope"] });
 	assert.equal(got.list[0].name.full, "佐藤 花子");
 	assert.deepEqual(got.list[0].addressBookIds, { directory: true, "directory-sales": true });
