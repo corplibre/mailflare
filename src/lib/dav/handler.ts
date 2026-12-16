@@ -11,6 +11,7 @@ import { calendarMember, cardMember, collectionIdFor, collectionProperties, coll
 import { BASE_HEADERS, collection, el, etagListed, etagMatches, href, NS, precondition, readXmlBody, selectProps, text, wantedProps, XML_HEADERS, type Property } from "./common";
 import { etagSeqs } from "./changes";
 import { ensureSeeded } from "./contact-seed";
+import { directoryHomeResponses, handleDirectory, locateDirectory } from "./directory-dav";
 import { handleReport } from "./reports";
 import { getDavSwitches } from "./settings";
 import type { DavElement } from "./xml";
@@ -203,6 +204,12 @@ async function route(request: Request, env: CloudflareEnv): Promise<Response | n
 	if (!(await withinKeyBudget(env, auth.keyId))) return text(503, "Too many requests", { "Retry-After": "30" });
 
 	if (request.method === "MKCALENDAR" || request.method === "MKCOL") return text(403, "Collections cannot be created");
+	// The company directory books (read-only, projected from the ledger) live beside the user's own address book.
+	const directory = switches.contacts ? locateDirectory(pathname, auth.userId) : null;
+	if (directory) {
+		const directoryContext: DavContext = { env, userId: auth.userId, email: auth.user.email, name: auth.user.name, timeZone: auth.user.timeZone ?? null, origin: url.origin };
+		return handleDirectory(request, directoryContext, directory);
+	}
 	const target = locate(pathname, auth.userId);
 	if (!target) return text(404, "Not found");
 	if ("area" in target && target.area === "calendars" && !switches.calendar) return text(404, "Not found");
@@ -255,6 +262,7 @@ async function route(request: Request, env: CloudflareEnv): Promise<Response | n
 	const responses = [await selectProps(wanted, properties(target.kind, target.area, user, addresses))];
 	// The home set's one child is the collection itself.
 	if (target.kind === "home" && depth === "1") responses.push(await selectProps(wanted, { href: collectionPath(target.area!, ctx.userId), props: collectionProperties(target.area!, ctx) }));
+	if (target.kind === "home" && depth === "1" && target.area === "addressbooks") responses.push(...(await directoryHomeResponses(ctx, wanted)));
 	return new Response(multistatus(responses), { status: 207, headers: XML_HEADERS });
 }
 

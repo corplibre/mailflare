@@ -1201,6 +1201,43 @@ export const davCards = sqliteTable(
 );
 
 /**
+ * The company directory (extension book) as a read-only projection of an outside ledger. The ledger is the source of
+ * truth: every push replaces the whole set (rows that are not in the push are deleted), nobody edits these rows, and the
+ * CardDAV books built from them accept no writes. Derived data, excluded from backups.
+ */
+export const directoryEntries = sqliteTable("directory_entries", {
+	/** The ledger's stable id; also the card's resource name (`<id>.vcf`) and UID. Never the number, which can be reassigned. */
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	extension: text("extension").notNull().default(""),
+	/** The ledger's department id ("" for none). A department is a book of its own; the whole company is the other book. */
+	departmentId: text("department_id").notNull().default(""),
+	phone: text("phone").notNull().default(""),
+	email: text("email").notNull().default(""),
+	kind: text("kind").notNull().default("person"),
+	/** The vCard served for this entry, rendered when the entry was pushed. */
+	body: text("body").notNull(),
+	/** Content hash of `body`: the card's ETag, so an unchanged entry keeps its ETag across pushes. */
+	etag: text("etag").notNull(),
+	size: integer("size").notNull(),
+	updatedAt: timestamp("updated_at").notNull().$defaultFn(() => new Date()),
+});
+
+/** The departments of the last push (id and name): each is a read-only address book of the people whose `department_id` is its id. */
+export const directoryDepartments = sqliteTable("directory_departments", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	updatedAt: timestamp("updated_at").notNull().$defaultFn(() => new Date()),
+});
+
+/** One row (`id = 'main'`): the ledger revision of the last push; an older push is ignored. */
+export const directoryState = sqliteTable("directory_state", {
+	id: text("id").primaryKey(),
+	rev: integer("rev").notNull().default(0),
+	updatedAt: timestamp("updated_at").notNull().$defaultFn(() => new Date()),
+});
+
+/**
  * Change log of the DAV collections, written only by the `dav_changes_*` triggers
  * (never from application code). A resource's ETag is the newest `seq` for its
  * `(collection_id, object_key)`; a collection's sync token embeds the newest `seq`.
