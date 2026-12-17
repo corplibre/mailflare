@@ -205,9 +205,10 @@ export async function listDirectoryMembers(env: CloudflareEnv, book: DirectoryBo
 	const db = getDb(env);
 	const table = book.extra ? directoryBookEntries : directoryEntries;
 	const scope = book.extra ? eq(directoryBookEntries.bookId, book.extra) : book.departmentId ? eq(directoryEntries.departmentId, book.departmentId) : undefined;
-	const where = and(scope, names ? inArray(table.id, names.map((name) => name.replace(/\.vcf$/, ""))) : undefined);
-	const rows = await db.select({ id: table.id, etag: table.etag, updatedAt: table.updatedAt, size: table.size, body: table.body }).from(table).where(where);
-	return rows.map((row) => ({ name: `${row.id}.vcf`, etag: row.etag, updatedAt: row.updatedAt, size: row.size, body: row.body }));
+	// Names are picked out here, not in the query: D1 takes at most 100 bound values a statement.
+	const asked = names && new Set(names.map((name) => name.replace(/\.vcf$/, "")));
+	const rows = await db.select({ id: table.id, etag: table.etag, updatedAt: table.updatedAt, size: table.size, body: table.body }).from(table).where(scope);
+	return rows.filter((row) => !asked || asked.has(row.id)).map((row) => ({ name: `${row.id}.vcf`, etag: row.etag, updatedAt: row.updatedAt, size: row.size, body: row.body }));
 }
 
 /** The book's CTag: it changes exactly when a card is added, removed or changed. */
