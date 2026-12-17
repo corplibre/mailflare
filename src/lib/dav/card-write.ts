@@ -1,4 +1,4 @@
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { davCards, davChanges } from "@/db/schema";
 import { newId } from "@/lib/ids";
@@ -15,6 +15,15 @@ import { isUniqueConstraintError } from "@/lib/database-errors";
 /** RFC 6352 6.3.2.1: the UID is taken by another card, whose href goes in the error. */
 const conflict = (href: string) =>
 	new Response(`<?xml version="1.0" encoding="utf-8"?>\n<D:error xmlns:D="DAV:" xmlns:CR="urn:ietf:params:xml:ns:carddav"><CR:no-uid-conflict><D:href>${escapeXml(href)}</D:href></CR:no-uid-conflict></D:error>`, { status: 403, headers: XML_HEADERS });
+
+/**
+ * `urn:uuid:<uuid>` and the bare `<uuid>` name the same card: cards made over JMAP carry the URN, and DAVx5 writes the
+ * UID back without it.
+ */
+const uidForms = (uid: string) => {
+	const bare = uid.replace(/^urn:uuid:/i, "");
+	return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bare) ? [bare, `urn:uuid:${bare}`] : [uid];
+};
 
 /** The newest change number of a card, which is its ETag (undefined: the log has none, so the update time stands in). */
 const seqOf = async (ctx: DavContext, card: { id: string } | undefined) => (card ? (await etagSeqs(ctx.env, addressBookCollectionId(ctx.userId), [card.id])).get(card.id) : undefined);
@@ -39,10 +48,10 @@ export async function putCard(ctx: DavContext, name: string, request: Request): 
 	const refused = failedPrecondition(request, existing ? etagFromSeq(seq, existing.updatedAt) : null);
 	if (refused) return refused;
 	const db = getDb(env);
-	const [other] = await db.select({ name: davCards.name }).from(davCards).where(and(eq(davCards.userId, userId), eq(davCards.collectionId, cid), eq(davCards.uid, parsed.uid), existing ? ne(davCards.id, existing.id) : undefined)).limit(1);
+	const [other] = await db.select({ name: davCards.name }).from(davCards).where(and(eq(davCards.userId, userId), eq(davCards.collectionId, cid), inArray(davCards.uid, uidForms(parsed.uid)), existing ? ne(davCards.id, existing.id) : undefined)).limit(1);
 	if (other) return conflict(collectionPath("addressbooks", userId) + other.name);
-	// A card keeps its UID (RFC 6352 6.3.2.1).
-	if (existing && existing.uid !== parsed.uid) return conflict(collectionPath("addressbooks", userId) + existing.name);
+	// A card keeps its UID (RFC 6352 6.3.2.1), in the form it was first stored.
+	if (existing && !uidForms(existing.uid).includes(parsed.uid)) return conflict(collectionPath("addressbooks", userId) + existing.name);
 	const size = new TextEncoder().encode(body).byteLength;
 	if (!existing || size > existing.size) {
 		const usage = await cardUsage(env, userId);
@@ -50,7 +59,7 @@ export async function putCard(ctx: DavContext, name: string, request: Request): 
 	}
 
 	const now = new Date(Math.floor(Date.now() / 1000) * 1000);
-	const values = { uid: parsed.uid, body, version: parsed.version, fn: parsed.fn, emails: JSON.stringify(parsed.emails), size, updatedAt: now };
+	const values = { uid: existing?.uid ?? parsed.uid, body, version: parsed.version, fn: parsed.fn, emails: JSON.stringify(parsed.emails), size, updatedAt: now };
 	const id = existing?.id ?? newId("card");
 	const own = parsed.group || !parsed.emails.length ? new Set<string>() : await ownAddresses(env, userId, parsed.emails);
 	const write = existing ? db.update(davCards).set(values).where(and(eq(davCards.id, id), eq(davCards.userId, userId))) : db.insert(davCards).values({ ...values, id, userId, collectionId: cid, name, createdAt: now });
