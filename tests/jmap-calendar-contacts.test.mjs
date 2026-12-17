@@ -346,3 +346,40 @@ test("the company directory shows as read-only address books: company-wide and p
 	const refused = await w.ok("alice", "ContactCard/set", { update: { "d-a1": { name: { full: "x" } } }, destroy: ["d-m1"] });
 	assert.ok(refused.notUpdated["d-a1"] && refused.notDestroyed["d-m1"], "the directory cannot be edited or removed");
 });
+
+test("a ledger change reaches a client that syncs by changes: the state carries the directory revision", async (t) => {
+	const w = await world(t);
+	const push = (rev, entries) => app.applyDirectoryPush(w.env, { rev, organization: "RE-X", entries });
+	const state = async () => (await w.ok("alice", "ContactCard/get", { ids: [] })).state;
+	const changes = (type, sinceState) => w.call("alice", `${type}/changes`, { sinceState });
+	const assertRefetch = async (type, sinceState) => {
+		const [name, result] = await changes(type, sinceState);
+		assert.deepEqual([name, result.type], ["error", "cannotCalculateChanges"], `${type} since ${sinceState}`);
+	};
+
+	const none = await state();
+	assert.doesNotMatch(none, /:d/, "no directory: the plain book state");
+	await w.create("alice", "ContactCard", { name: { full: "個人の知人" } });
+	assert.equal((await changes("ContactCard", none))[1].created.length, 1);
+	const beforeDirectory = await state();
+
+	await push(1, [{ id: "a1", name: "佐藤 花子", extension: "1002" }]);
+	await assertRefetch("ContactCard", beforeDirectory);
+	await assertRefetch("AddressBook", beforeDirectory);
+
+	// Same revision: the personal book's changes are still calculated, and the new state can be used again.
+	const current = await state();
+	assert.match(current, /:d1$/);
+	const made = await w.create("alice", "ContactCard", { name: { full: "もう一人" } });
+	const [, delta] = await changes("ContactCard", current);
+	assert.deepEqual([delta.created, delta.oldState], [[made.id], current]);
+	assert.equal(delta.newState, await state());
+	assert.deepEqual((await changes("ContactCard", delta.newState))[1].created, []);
+	assert.equal((await changes("AddressBook", current))[0], "AddressBook/changes");
+
+	// Rename, new extension, one added and one removed: each arrives as a new revision.
+	await push(2, [{ id: "a2", name: "鈴木 一郎", extension: "1003" }]);
+	await assertRefetch("ContactCard", delta.newState);
+	await assertRefetch("AddressBook", delta.newState);
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "directory" } })).ids, ["d-a2"]);
+});

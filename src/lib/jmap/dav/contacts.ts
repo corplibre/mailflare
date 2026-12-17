@@ -4,7 +4,7 @@ import { deleteCard, putCard } from "@/lib/dav/card-write";
 import { readComponent } from "@/lib/dav/content-lines";
 import { ensureSeeded } from "@/lib/dav/contact-seed";
 import { getDb } from "@/db";
-import { directoryEntries } from "@/db/schema";
+import { directoryEntries, directoryState } from "@/db/schema";
 import { asc, inArray } from "drizzle-orm";
 import { COMPANY_BOOK, listDirectoryBooks } from "@/lib/dav/directory";
 import { JmapError, unsupportedFilter } from "../errors";
@@ -17,7 +17,27 @@ import { toText } from "./lines";
 
 export const BOOK_ID = "default";
 
-const stateOf = (ctx: JmapContext) => collectionState(ctx, addressBookCollectionId(ctx.auth.userId));
+/**
+ * The company directory lives outside the user's address book and keeps no change log, so its revision is part of the
+ * state: `<book state>:d<rev>`. A tenant without a directory keeps the plain book state.
+ */
+async function directorySuffix(ctx: JmapContext): Promise<string> {
+	const [state] = await getDb(ctx.env).select({ rev: directoryState.rev }).from(directoryState).limit(1);
+	return state ? `:d${state.rev}` : "";
+}
+
+const stateOf = async (ctx: JmapContext) => `${await collectionState(ctx, addressBookCollectionId(ctx.auth.userId))}${await directorySuffix(ctx)}`;
+
+/**
+ * The address book's part of a client's `sinceState`. A state from another directory revision cannot be brought up to
+ * date from the change log, so the client has to fetch everything again.
+ */
+async function bookStateSince(ctx: JmapContext, since: string): Promise<string> {
+	const [epoch, seq, ...rest] = since.split(":");
+	const suffix = rest.map((part) => `:${part}`).join("");
+	if (suffix !== (await directorySuffix(ctx))) throw new JmapError("cannotCalculateChanges");
+	return `${epoch}:${seq}`;
+}
 
 /** The access check, and the same seeding step a CardDAV read does, so both see the same cards. */
 async function enter(ctx: JmapContext, write = false): Promise<void> {
@@ -76,6 +96,7 @@ export const addressBookSet: JmapMethodHandler = async (ctx, args) => {
 
 export const addressBookChanges: JmapMethodHandler = async (ctx, args) => {
 	await enter(ctx);
+	await bookStateSince(ctx, String(args.sinceState ?? ""));
 	return { accountId: ctx.accountId, oldState: String(args.sinceState ?? ""), newState: await stateOf(ctx), hasMoreChanges: false, created: [], updated: [], destroyed: [] };
 };
 
@@ -203,7 +224,10 @@ export const contactCardQuery: JmapMethodHandler = async (ctx, args) => {
 
 export const contactCardChanges: JmapMethodHandler = async (ctx, args) => {
 	await enter(ctx);
-	return collectionChanges(ctx, addressBookCollectionId(ctx.auth.userId), args, async (ids) => new Set((await liveCardNames(ctx.env, ctx.auth.userId, ids)).keys()));
+	const since = String(args.sinceState ?? "");
+	const bookSince = await bookStateSince(ctx, since);
+	const result = await collectionChanges(ctx, addressBookCollectionId(ctx.auth.userId), { ...args, sinceState: bookSince }, async (ids) => new Set((await liveCardNames(ctx.env, ctx.auth.userId, ids)).keys()));
+	return { ...result, oldState: since, newState: `${result.newState}${since.slice(bookSince.length)}` };
 };
 
 async function etagOf(ctx: JmapContext, card: Card): Promise<string> {
