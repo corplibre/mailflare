@@ -12,7 +12,7 @@ export type DirectoryPerson = {
 	kind?: string;
 };
 
-const escapeValue = (value: string) => value.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\;");
+const escapeValue = (value: string) => value.replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/,/g, "\\,").replace(/;/g, "\\;");
 
 /** RFC 6350 line folding at 75 octets, never inside a UTF-8 character. */
 export function foldLine(line: string): string {
