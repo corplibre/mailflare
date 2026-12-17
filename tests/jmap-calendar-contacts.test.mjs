@@ -383,3 +383,25 @@ test("a ledger change reaches a client that syncs by changes: the state carries 
 	await assertRefetch("AddressBook", delta.newState);
 	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "directory" } })).ids, ["d-a2"]);
 });
+
+test("directory readings: found by kana in any form, ordered by 五十音, and carried on the card", async (t) => {
+	const w = await world(t);
+	await app.applyDirectoryPush(w.env, {
+		rev: 1,
+		entries: [
+			{ id: "w", name: "渡辺 三郎", reading: "ワタナベ サブロウ", extension: "1001" },
+			{ id: "a", name: "青木 一子", reading: "あおき かずこ", extension: "1002" },
+			{ id: "s", name: "佐藤 花子", reading: "サトウ ハナコ", extension: "1003" },
+		],
+	});
+	const query = async (args) => (await w.ok("alice", "ContactCard/query", args)).ids;
+	// By kanji code order this would be 佐藤, 渡辺, 青木.
+	assert.deepEqual(await query({ sort: [{ property: "name" }] }), ["d-a", "d-s", "d-w"]);
+	assert.deepEqual(await query({ sort: [{ property: "name", isAscending: false }] }), ["d-w", "d-s", "d-a"]);
+	for (const text of ["さとう", "サトウハナコ", "ｻﾄｳ", "はなこ"]) {
+		assert.deepEqual(await query({ filter: { text } }), ["d-s"], `text ${text}`);
+		assert.deepEqual(await query({ filter: { name: text } }), ["d-s"], `name ${text}`);
+	}
+	const [card] = (await w.ok("alice", "ContactCard/get", { ids: ["d-s"] })).list;
+	assert.deepEqual(card.name.components, [{ kind: "surname", value: "佐藤 花子", phonetic: "サトウ ハナコ" }]);
+});

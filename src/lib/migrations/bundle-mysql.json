@@ -673,6 +673,12 @@
         "CREATE TABLE `directory_departments` (\n\t`id` varchar(191) NOT NULL,\n\t`name` longtext NOT NULL,\n\t`updated_at` bigint NOT NULL,\n\tCONSTRAINT `directory_departments_id` PRIMARY KEY(`id`)\n);",
         "CREATE TABLE `directory_state` (\n\t`id` varchar(191) NOT NULL,\n\t`rev` bigint NOT NULL DEFAULT 0,\n\t`updated_at` bigint NOT NULL,\n\tCONSTRAINT `directory_state_id` PRIMARY KEY(`id`)\n);"
       ]
+    },
+    {
+      "name": "0045_directory_reading.sql",
+      "statements": [
+        "ALTER TABLE `directory_entries` ADD `reading` varchar(191) NOT NULL DEFAULT '';"
+      ]
     }
   ]
 }
