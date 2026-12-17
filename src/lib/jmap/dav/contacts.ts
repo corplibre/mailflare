@@ -5,7 +5,7 @@ import { readComponent } from "@/lib/dav/content-lines";
 import { ensureSeeded } from "@/lib/dav/contact-seed";
 import { getDb } from "@/db";
 import { directoryBookEntries, directoryEntries, directoryState } from "@/db/schema";
-import { and, asc, eq, inArray, or } from "drizzle-orm";
+import { asc, inArray } from "drizzle-orm";
 import { COMPANY_BOOK, listDirectoryBooks, listExtraBooks } from "@/lib/dav/directory";
 import { foldKana } from "@/lib/dav/kana";
 import { JmapError, unsupportedFilter } from "../errors";
@@ -159,7 +159,9 @@ async function directoryCards(ctx: JmapContext, ids?: string[]): Promise<Directo
 
 	const raw = ids?.filter((id) => id.startsWith(DIRECTORY_ID)).map((id) => id.slice(DIRECTORY_ID.length));
 	if (books.some((book) => book.name === COMPANY_BOOK) && (!ids || raw?.length)) {
-		const rows = await (raw ? db.select().from(directoryEntries).where(inArray(directoryEntries.id, raw)) : db.select().from(directoryEntries)).orderBy(asc(directoryEntries.name));
+		// Picked out here, not in the query: D1 takes at most 100 bound values a statement.
+		const asked = raw && new Set(raw);
+		const rows = (await db.select().from(directoryEntries).orderBy(asc(directoryEntries.name))).filter((row) => !asked || asked.has(row.id));
 		const byDepartment = new Map(books.filter((book) => book.departmentId).map((book) => [book.departmentId, book.name]));
 		out.push(...rows.map((row) => asCard(row, `${DIRECTORY_ID}${row.id}`, [COMPANY_BOOK, ...(row.departmentId && byDepartment.has(row.departmentId) ? [byDepartment.get(row.departmentId) as string] : [])])));
 	}
@@ -171,8 +173,8 @@ async function directoryCards(ctx: JmapContext, ids?: string[]): Promise<Directo
 		.map((id) => ({ book: id.slice(EXTRA_ID.length, id.indexOf("_")), entry: id.slice(id.indexOf("_") + 1) }))
 		.filter((pair) => visible.has(pair.book));
 	if (visible.size && (!wanted || wanted.length)) {
-		const where = wanted ? or(...wanted.map((pair) => and(eq(directoryBookEntries.bookId, pair.book), eq(directoryBookEntries.id, pair.entry)))) : inArray(directoryBookEntries.bookId, [...visible.keys()]);
-		const rows = await db.select().from(directoryBookEntries).where(where).orderBy(asc(directoryBookEntries.name));
+		const asked = wanted && new Set(wanted.map((pair) => `${pair.book}_${pair.entry}`));
+		const rows = (await db.select().from(directoryBookEntries).where(inArray(directoryBookEntries.bookId, [...visible.keys()])).orderBy(asc(directoryBookEntries.name))).filter((row) => !asked || asked.has(`${row.bookId}_${row.id}`));
 		out.push(...rows.map((row) => asCard(row, `${EXTRA_ID}${row.bookId}_${row.id}`, [visible.get(row.bookId) as string])));
 	}
 	return out;
