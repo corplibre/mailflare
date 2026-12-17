@@ -216,3 +216,43 @@ test("long Japanese lines are folded without splitting a character", async (t) =
 	for (const line of card.split("\r\n")) assert.ok(new TextEncoder().encode(line).byteLength <= 76, line);
 	assert.ok(card.replace(/\r\n /g, "").includes(`FN:${"あ".repeat(60)}`));
 });
+
+const CRM = (rev, members, entries = [{ id: "c1", name: "顧客 一郎", phone: "+81300000001" }]) => ({ book: { id: "crm", name: "顧客の電話帳", ...(members === undefined ? {} : { members }) }, rev, entries });
+
+test("an extra book is pushed on its own and leaves the directory alone", async (t) => {
+	const { env, key } = await fixture(t);
+	await applyDirectoryPush(env, SNAPSHOT(10));
+	assert.deepEqual(await applyDirectoryPush(env, CRM(1)), { applied: true, rev: 1, entries: 1, departments: 0 });
+	const home = await (await propfind(env, BOOK, key, PROP("<A:displayname/>"), "1")).text();
+	assert.match(home, /book-crm\//);
+	assert.match(home, /顧客の電話帳/);
+	assert.deepEqual(names(await (await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:getetag/>"), "1")).text()), ["c1.vcf"]);
+	assert.deepEqual(names(await (await propfind(env, `${BOOK}directory/`, key, PROP("<A:getetag/>"), "1")).text()), ["agent-1.vcf", "agent-2.vcf", "agent-3.vcf", "main-1.vcf"]);
+	assert.equal((await dav(env, "PUT", `${BOOK}book-crm/c1.vcf`, { key, body: "x", headers: { "Content-Type": "text/vcard" } })).status, 403);
+	// Its revision is its own, and a ledger push does not remove it.
+	assert.equal((await applyDirectoryPush(env, CRM(0))).applied, false);
+	await applyDirectoryPush(env, SNAPSHOT(11));
+	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 200);
+	await applyDirectoryPush(env, CRM(2, undefined, []));
+	assert.equal((await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:displayname/>"))).status, 404);
+});
+
+test("a book limited to some logins does not exist for anyone else", async (t) => {
+	const { env, key } = await fixture(t);
+	for (const members of [["u2@one.test"], []]) {
+		await applyDirectoryPush(env, CRM(1, members));
+		const home = await (await propfind(env, BOOK, key, PROP("<A:displayname/>"), "1")).text();
+		assert.doesNotMatch(home, /book-crm|顧客/);
+		assert.equal((await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:displayname/>"), "1")).status, 404);
+		assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 404);
+		assert.equal((await dav(env, "REPORT", `${BOOK}book-crm/`, { key, body: `<R:addressbook-query xmlns:A="DAV:" xmlns:R="${R}"><A:prop><R:address-data/></A:prop></R:addressbook-query>`, headers: { "Content-Type": "application/xml" } })).status, 404);
+	}
+	await applyDirectoryPush(env, CRM(2, ["U1@One.test"]));
+	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 200);
+});
+
+test("a malformed member list or book id is refused, never read as everyone", async (t) => {
+	const { env } = await fixture(t);
+	for (const members of ["u1@one.test", [1], ["nobody"]]) await assert.rejects(applyDirectoryPush(env, CRM(1, members)), /members/);
+	await assert.rejects(applyDirectoryPush(env, { ...CRM(1), book: { id: "a_b", name: "x" } }), /book needs/);
+});

@@ -719,6 +719,14 @@
       "statements": [
         "ALTER TABLE \"directory_entries\" ADD COLUMN \"reading\" text DEFAULT '' NOT NULL;"
       ]
+    },
+    {
+      "name": "0046_directory_extra_books.sql",
+      "statements": [
+        "CREATE TABLE \"directory_books\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"members\" text,\n\t\"rev\" bigint DEFAULT 0 NOT NULL,\n\t\"stamp\" text DEFAULT '' NOT NULL,\n\t\"updated_at\" bigint NOT NULL\n);",
+        "CREATE TABLE \"directory_book_entries\" (\n\t\"book_id\" text NOT NULL,\n\t\"id\" text NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"reading\" text DEFAULT '' NOT NULL,\n\t\"extension\" text DEFAULT '' NOT NULL,\n\t\"phone\" text DEFAULT '' NOT NULL,\n\t\"email\" text DEFAULT '' NOT NULL,\n\t\"kind\" text DEFAULT 'person' NOT NULL,\n\t\"body\" text NOT NULL,\n\t\"etag\" text NOT NULL,\n\t\"size\" integer NOT NULL,\n\t\"updated_at\" bigint NOT NULL\n);",
+        "CREATE UNIQUE INDEX \"directory_book_entries_book_id_idx\" ON \"directory_book_entries\" (\"book_id\",\"id\");"
+      ]
     }
   ]
 }

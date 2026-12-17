@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
-import { directoryDepartments, directoryEntries, directoryState } from "@/db/schema";
+import { directoryBookEntries, directoryBooks, directoryDepartments, directoryEntries, directoryState } from "@/db/schema";
 import { sendDirectoryPush } from "@/lib/rex/directory-push";
 import { directoryCard, type DirectoryPerson } from "./directory-card";
 
@@ -9,9 +9,17 @@ import { directoryCard, type DirectoryPerson } from "./directory-card";
  * A push replaces everything; nobody edits the rows; the books accept no writes. There is one book of the whole
  * company (`directory`) and one per department (`directory-<department id>`). Every user of the tenant sees every book
  * (the tenant's own database holds the rows, so another tenant's directory is out of reach by construction).
+ *
+ * Further books (`book-<id>`: a CRM's people, one store) are pushed one at a time with `book` in the body, each with its
+ * own revision and, optionally, the login addresses that may see it. To anyone else such a book does not exist.
  */
 export const COMPANY_BOOK = "directory";
 export const DEPARTMENT_PREFIX = "directory-";
+export const EXTRA_PREFIX = "book-";
+/** No "_": JMAP names a card of these books `b-<book>_<entry>`. */
+const BOOK_ID_PATTERN = /^[A-Za-z0-9-]{1,40}$/;
+const MAX_BOOKS = 100;
+const MAX_MEMBERS = 500;
 const ID_PATTERN = /^[A-Za-z0-9._~-]{1,100}$/;
 const MAX_ENTRIES = 5000;
 const MAX_DEPARTMENTS = 500;
@@ -75,6 +83,7 @@ export function parseDirectoryPush(raw: unknown): Required<Omit<DirectoryPush, "
  * keeps its row (and so its ETag), a person missing from the push is deleted.
  */
 export async function applyDirectoryPush(env: CloudflareEnv, raw: unknown): Promise<{ applied: boolean; rev: number; entries: number; departments: number }> {
+	if (raw && typeof raw === "object" && "book" in raw) return applyBookPush(env, raw as Record<string, unknown>);
 	const push = parseDirectoryPush(raw);
 	const db = getDb(env);
 	const [state] = await db.select().from(directoryState).where(eq(directoryState.id, "main")).limit(1);
@@ -104,14 +113,75 @@ export async function applyDirectoryPush(env: CloudflareEnv, raw: unknown): Prom
 	else await db.insert(directoryState).values({ id: "main", rev: push.rev, updatedAt: now });
 	// Only a newer revision is announced (a retry of the same one changes no client's state). The directory is stored
 	// either way; a push that fails leaves the devices to their periodic sync.
-	if (!state || push.rev > state.rev) await sendDirectoryPush(env, push.rev).catch((error) => console.warn("Directory push failed", error));
+	if (!state || push.rev > state.rev) await sendDirectoryPush(env, `d${push.rev}`).catch((error) => console.warn("Directory push failed", error));
 	return { applied: true, rev: push.rev, entries: rows.length, departments: push.departments.length };
 }
 
-export type DirectoryBook = { name: string; displayName: string; /** "" for the whole company. */ departmentId: string };
+function parseBook(raw: unknown): { id: string; name: string; members: string[] | null } {
+	const book = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+	const id = text(book.id, 100);
+	const name = text(book.name, 100);
+	if (!BOOK_ID_PATTERN.test(id) || !name) throw new DirectoryPushError(400, "A book needs an id (letters, digits, -; at most 40) and a name");
+	if (book.members === undefined || book.members === null) return { id, name, members: null };
+	// A list that is not one must not turn into "everyone"; an empty list is "nobody".
+	if (!Array.isArray(book.members) || book.members.length > MAX_MEMBERS || !book.members.every((member) => typeof member === "string" && member.includes("@"))) throw new DirectoryPushError(400, `members must be a list of at most ${MAX_MEMBERS} e-mail addresses`);
+	return { id, name, members: [...new Set((book.members as string[]).map((member) => member.trim().toLowerCase()))].sort() };
+}
 
-/** The books of this tenant: the company book first (when there is anything in the directory), then one per department with someone in it. */
-export async function listDirectoryBooks(env: CloudflareEnv): Promise<DirectoryBook[]> {
+/** Replace one extra book with the pushed snapshot; the rules are those of the directory, the revision is the book's own. */
+async function applyBookPush(env: CloudflareEnv, raw: Record<string, unknown>): Promise<{ applied: boolean; rev: number; entries: number; departments: number }> {
+	const { id: bookId, name, members } = parseBook(raw.book);
+	const push = parseDirectoryPush({ ...raw, departments: [] });
+	const db = getDb(env);
+	const [held] = await db.select().from(directoryBooks).where(eq(directoryBooks.id, bookId)).limit(1);
+	if (held && push.rev < held.rev) return { applied: false, rev: held.rev, entries: 0, departments: 0 };
+	if (!held && Number((await db.select({ n: sql<number>`count(*)` }).from(directoryBooks))[0]?.n ?? 0) >= MAX_BOOKS) throw new DirectoryPushError(400, `At most ${MAX_BOOKS} books`);
+	const now = new Date();
+	const rows = await Promise.all(
+		push.entries.map(async (entry) => {
+			const body = directoryCard({ id: entry.id, name: entry.name, reading: entry.reading, extension: entry.extension, phone: entry.phone, email: entry.email, kind: entry.kind } satisfies DirectoryPerson, push.organization);
+			return { bookId, id: entry.id, name: entry.name, reading: entry.reading, extension: entry.extension, phone: entry.phone, email: entry.email, kind: entry.kind, body, etag: `"${(await sha256(body)).slice(0, 32)}"`, size: new TextEncoder().encode(body).byteLength };
+		}),
+	);
+	const current = new Map((await db.select({ id: directoryBookEntries.id, etag: directoryBookEntries.etag }).from(directoryBookEntries).where(eq(directoryBookEntries.bookId, bookId))).map((row) => [row.id, row.etag]));
+	const keep = new Set(rows.map((row) => row.id));
+	const gone = [...current.keys()].filter((id) => !keep.has(id));
+	for (let index = 0; index < gone.length; index += 50) await db.delete(directoryBookEntries).where(and(eq(directoryBookEntries.bookId, bookId), inArray(directoryBookEntries.id, gone.slice(index, index + 50))));
+	// Who may see the book is written before any new card, so a card never shows under the previous list.
+	const book = { name, members: members && JSON.stringify(members), rev: push.rev, updatedAt: now };
+	if (held) await db.update(directoryBooks).set(book).where(eq(directoryBooks.id, bookId));
+	else await db.insert(directoryBooks).values({ ...book, id: bookId });
+	const changed = rows.filter((row) => current.get(row.id) !== row.etag);
+	for (const row of changed.filter((candidate) => current.has(candidate.id))) await db.update(directoryBookEntries).set({ ...row, updatedAt: now }).where(and(eq(directoryBookEntries.bookId, bookId), eq(directoryBookEntries.id, row.id)));
+	const added = changed.filter((candidate) => !current.has(candidate.id));
+	for (let index = 0; index < added.length; index += ROWS_PER_INSERT) await db.insert(directoryBookEntries).values(added.slice(index, index + ROWS_PER_INSERT).map((row) => ({ ...row, updatedAt: now })));
+	const stamp = (await sha256(JSON.stringify([name, members, rows.map((row) => `${row.id}${row.etag}`).sort()]))).slice(0, 16);
+	await db.update(directoryBooks).set({ stamp }).where(eq(directoryBooks.id, bookId));
+	if (stamp !== held?.stamp) await sendDirectoryPush(env, `b${stamp}`).catch((error) => console.warn("Directory push failed", error));
+	return { applied: true, rev: push.rev, entries: rows.length, departments: 0 };
+}
+
+export type DirectoryBook = { name: string; displayName: string; /** "" for the whole company. */ departmentId: string; /** The id of an extra book. */ extra?: string; stamp?: string };
+
+/** The extra books this login may see and that have someone in them. */
+export async function listExtraBooks(env: CloudflareEnv, email: string): Promise<DirectoryBook[]> {
+	const db = getDb(env);
+	const books = await db.select().from(directoryBooks);
+	if (!books.length) return [];
+	const used = new Set((await db.selectDistinct({ id: directoryBookEntries.bookId }).from(directoryBookEntries)).map((row) => row.id));
+	const login = email.toLowerCase();
+	return books
+		.filter((book) => used.has(book.id) && (book.members === null || (JSON.parse(book.members) as string[]).includes(login)))
+		.sort((a, b) => a.name.localeCompare(b.name, "ja") || a.id.localeCompare(b.id))
+		.map((book) => ({ name: `${EXTRA_PREFIX}${book.id}`, displayName: book.name, departmentId: "", extra: book.id, stamp: book.stamp }));
+}
+
+/** The books this login sees: the company book and one per department (when there is anything in the directory), then the extra books. */
+export async function listDirectoryBooks(env: CloudflareEnv, email: string): Promise<DirectoryBook[]> {
+	return [...(await listLedgerBooks(env)), ...(await listExtraBooks(env, email))];
+}
+
+async function listLedgerBooks(env: CloudflareEnv): Promise<DirectoryBook[]> {
 	const db = getDb(env);
 	const total = await db.select({ n: sql<number>`count(*)` }).from(directoryEntries);
 	if (!Number(total[0]?.n ?? 0)) return [];
@@ -123,9 +193,9 @@ export async function listDirectoryBooks(env: CloudflareEnv): Promise<DirectoryB
 	];
 }
 
-export async function findDirectoryBook(env: CloudflareEnv, name: string): Promise<DirectoryBook | null> {
-	if (name !== COMPANY_BOOK && !name.startsWith(DEPARTMENT_PREFIX)) return null;
-	return (await listDirectoryBooks(env)).find((book) => book.name === name) ?? null;
+export async function findDirectoryBook(env: CloudflareEnv, name: string, email: string): Promise<DirectoryBook | null> {
+	if (name !== COMPANY_BOOK && !name.startsWith(DEPARTMENT_PREFIX) && !name.startsWith(EXTRA_PREFIX)) return null;
+	return (await listDirectoryBooks(env, email)).find((book) => book.name === name) ?? null;
 }
 
 export type DirectoryMember = { name: string; etag: string; updatedAt: Date; size: number; body: string };
@@ -133,8 +203,10 @@ export type DirectoryMember = { name: string; etag: string; updatedAt: Date; siz
 /** The cards of a book. A department book holds that department's people; the company book holds everyone. */
 export async function listDirectoryMembers(env: CloudflareEnv, book: DirectoryBook, names?: string[]): Promise<DirectoryMember[]> {
 	const db = getDb(env);
-	const where = and(book.departmentId ? eq(directoryEntries.departmentId, book.departmentId) : undefined, names ? inArray(directoryEntries.id, names.map((name) => name.replace(/\.vcf$/, ""))) : undefined);
-	const rows = await db.select({ id: directoryEntries.id, etag: directoryEntries.etag, updatedAt: directoryEntries.updatedAt, size: directoryEntries.size, body: directoryEntries.body }).from(directoryEntries).where(where);
+	const table = book.extra ? directoryBookEntries : directoryEntries;
+	const scope = book.extra ? eq(directoryBookEntries.bookId, book.extra) : book.departmentId ? eq(directoryEntries.departmentId, book.departmentId) : undefined;
+	const where = and(scope, names ? inArray(table.id, names.map((name) => name.replace(/\.vcf$/, ""))) : undefined);
+	const rows = await db.select({ id: table.id, etag: table.etag, updatedAt: table.updatedAt, size: table.size, body: table.body }).from(table).where(where);
 	return rows.map((row) => ({ name: `${row.id}.vcf`, etag: row.etag, updatedAt: row.updatedAt, size: row.size, body: row.body }));
 }
 

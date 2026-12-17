@@ -10,11 +10,11 @@ import { deliver } from "./jmap-push";
 const DIRECTORY_TYPES = ["ContactCard", "AddressBook"];
 
 /**
- * A new revision of the company directory: a StateChange for the contact types to every subscription that asked for
+ * A change of the company directory or of an extra book (`token` names the new state): a StateChange for the contact types to every subscription that asked for
  * them and may read contacts, so a device fetches again without waiting for its periodic sync. Keyed by the account
  * the contacts are offered on (the login's own first mailbox), which is what a client routes the change by.
  */
-export async function sendDirectoryPush(env: CloudflareEnv, rev: number): Promise<void> {
+export async function sendDirectoryPush(env: CloudflareEnv, token: string): Promise<void> {
 	const db = getDb(env);
 	const rows = await db
 		.select({ id: subs.id, url: subs.url, p256dh: subs.p256dh, auth: subs.auth, types: subs.types, keyId: apiKeys.id, keyKind: apiKeys.kind, scopes: apiKeys.scopes, scoped: apiKeys.mailboxScopeEnabled, userId: users.id, email: users.email, role: users.role, calendarEnabled: users.calendarEnabled })
@@ -33,7 +33,7 @@ export async function sendDirectoryPush(env: CloudflareEnv, rev: number): Promis
 		if (!(await davRights(ctx, "contacts")).read) return;
 		const accountId = await davAccountId(ctx);
 		if (!accountId) return;
-		const changed = { [accountId]: Object.fromEntries(wanted.map((type) => [type, `d${rev}`])) };
+		const changed = { [accountId]: Object.fromEntries(wanted.map((type) => [type, token])) };
 		const response = await deliver(env, row, JSON.stringify({ "@type": "StateChange", changed }));
 		if (response?.status === 404 || response?.status === 410) await db.delete(subs).where(eq(subs.id, row.id));
 		else console.log(`JMAP directory push ${response?.status ?? "skipped"}`);

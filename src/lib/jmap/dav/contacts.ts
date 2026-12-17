@@ -4,9 +4,9 @@ import { deleteCard, putCard } from "@/lib/dav/card-write";
 import { readComponent } from "@/lib/dav/content-lines";
 import { ensureSeeded } from "@/lib/dav/contact-seed";
 import { getDb } from "@/db";
-import { directoryEntries, directoryState } from "@/db/schema";
-import { asc, inArray } from "drizzle-orm";
-import { COMPANY_BOOK, listDirectoryBooks } from "@/lib/dav/directory";
+import { directoryBookEntries, directoryEntries, directoryState } from "@/db/schema";
+import { and, asc, eq, inArray, or } from "drizzle-orm";
+import { COMPANY_BOOK, listDirectoryBooks, listExtraBooks } from "@/lib/dav/directory";
 import { foldKana } from "@/lib/dav/kana";
 import { JmapError, unsupportedFilter } from "../errors";
 import type { JmapContext, JmapMethodHandler } from "../types";
@@ -20,11 +20,13 @@ export const BOOK_ID = "default";
 
 /**
  * The company directory lives outside the user's address book and keeps no change log, so its revision is part of the
- * state: `<book state>:d<rev>`. A tenant without a directory keeps the plain book state.
+ * state: `<book state>:d<rev>`. The extra books this login sees add `:b<id>.<stamp>` each, so losing or gaining one
+ * changes the state too. A tenant without either keeps the plain book state.
  */
 async function directorySuffix(ctx: JmapContext): Promise<string> {
 	const [state] = await getDb(ctx.env).select({ rev: directoryState.rev }).from(directoryState).limit(1);
-	return state ? `:d${state.rev}` : "";
+	const extra = (await listExtraBooks(ctx.env, ctx.auth.email)).map((book) => `:b${book.extra}.${book.stamp}`);
+	return `${state ? `:d${state.rev}` : ""}${extra.join("")}`;
 }
 
 const stateOf = async (ctx: JmapContext) => `${await collectionState(ctx, addressBookCollectionId(ctx.auth.userId))}${await directorySuffix(ctx)}`;
@@ -63,7 +65,7 @@ export const addressBookGet: JmapMethodHandler = async (ctx, args) => {
 		myRights: { mayRead: true, mayWrite: true, mayShare: false, mayDelete: false },
 	};
 	// The company directory (company-wide and per-department books, pushed from the ledger) is read-only.
-	const directory = (await listDirectoryBooks(ctx.env)).map((entry, index) => ({
+	const directory = (await listDirectoryBooks(ctx.env, ctx.auth.email)).map((entry, index) => ({
 		id: entry.name,
 		name: entry.displayName,
 		description: null,
@@ -128,31 +130,52 @@ function parsedCard(card: Card) {
 	return component && { component, object: readCard(component) };
 }
 
-/** Directory cards are addressed as `d-<ledger id>` so they cannot collide with a stored card's id. */
+/** Directory cards are addressed as `d-<ledger id>`, an extra book's as `b-<book>_<id>`, so neither collides with a stored card's id. */
 const DIRECTORY_ID = "d-";
+const EXTRA_ID = "b-";
+const isShared = (id: string) => id.startsWith(DIRECTORY_ID) || id.startsWith(EXTRA_ID);
 type DirectoryCard = CardMeta & { body: string; books: string[]; reading: string };
 
+const asCard = (row: { id: string; name: string; reading: string; email: string; size: number; updatedAt: Date; body: string }, id: string, books: string[]): DirectoryCard => ({
+	id,
+	name: `${row.id}.vcf`,
+	uid: row.id,
+	fn: row.name,
+	reading: row.reading,
+	emails: row.email ? [row.email.toLowerCase()] : [],
+	version: "3.0" as const,
+	size: row.size,
+	updatedAt: row.updatedAt,
+	body: row.body,
+	books,
+});
+
+/** The read-only cards this login sees (all of them, or those among `ids`). */
 async function directoryCards(ctx: JmapContext, ids?: string[]): Promise<DirectoryCard[]> {
-	const books = await listDirectoryBooks(ctx.env);
+	const books = await listDirectoryBooks(ctx.env, ctx.auth.email);
 	if (!books.length) return [];
-	const raw = ids?.filter((id) => id.startsWith(DIRECTORY_ID)).map((id) => id.slice(DIRECTORY_ID.length));
-	if (ids && !raw?.length) return [];
 	const db = getDb(ctx.env);
-	const rows = await (raw ? db.select().from(directoryEntries).where(inArray(directoryEntries.id, raw)) : db.select().from(directoryEntries)).orderBy(asc(directoryEntries.name));
-	const byDepartment = new Map(books.filter((book) => book.departmentId).map((book) => [book.departmentId, book.name]));
-	return rows.map((row) => ({
-		id: `${DIRECTORY_ID}${row.id}`,
-		name: `${row.id}.vcf`,
-		uid: row.id,
-		fn: row.name,
-		reading: row.reading,
-		emails: row.email ? [row.email.toLowerCase()] : [],
-		version: "3.0" as const,
-		size: row.size,
-		updatedAt: row.updatedAt,
-		body: row.body,
-		books: [COMPANY_BOOK, ...(row.departmentId && byDepartment.has(row.departmentId) ? [byDepartment.get(row.departmentId) as string] : [])],
-	}));
+	const out: DirectoryCard[] = [];
+
+	const raw = ids?.filter((id) => id.startsWith(DIRECTORY_ID)).map((id) => id.slice(DIRECTORY_ID.length));
+	if (books.some((book) => book.name === COMPANY_BOOK) && (!ids || raw?.length)) {
+		const rows = await (raw ? db.select().from(directoryEntries).where(inArray(directoryEntries.id, raw)) : db.select().from(directoryEntries)).orderBy(asc(directoryEntries.name));
+		const byDepartment = new Map(books.filter((book) => book.departmentId).map((book) => [book.departmentId, book.name]));
+		out.push(...rows.map((row) => asCard(row, `${DIRECTORY_ID}${row.id}`, [COMPANY_BOOK, ...(row.departmentId && byDepartment.has(row.departmentId) ? [byDepartment.get(row.departmentId) as string] : [])])));
+	}
+
+	// Only the books listed for this login are read, whatever the ids ask for.
+	const visible = new Map(books.flatMap((book) => (book.extra ? [[book.extra, book.name] as const] : [])));
+	const wanted = ids
+		?.filter((id) => id.startsWith(EXTRA_ID) && id.includes("_"))
+		.map((id) => ({ book: id.slice(EXTRA_ID.length, id.indexOf("_")), entry: id.slice(id.indexOf("_") + 1) }))
+		.filter((pair) => visible.has(pair.book));
+	if (visible.size && (!wanted || wanted.length)) {
+		const where = wanted ? or(...wanted.map((pair) => and(eq(directoryBookEntries.bookId, pair.book), eq(directoryBookEntries.id, pair.entry)))) : inArray(directoryBookEntries.bookId, [...visible.keys()]);
+		const rows = await db.select().from(directoryBookEntries).where(where).orderBy(asc(directoryBookEntries.name));
+		out.push(...rows.map((row) => asCard(row, `${EXTRA_ID}${row.bookId}_${row.id}`, [visible.get(row.bookId) as string])));
+	}
+	return out;
 }
 
 const cardObject = (card: Card, object: JsCard): JsCard => ({ ...object, id: card.id, uid: card.uid, addressBookIds: { [BOOK_ID]: true } });
@@ -165,7 +188,7 @@ export const contactCardGet: JmapMethodHandler = async (ctx, args) => {
 		if (all.length > 200) throw new JmapError("requestTooLarge", "Ask for cards by id");
 		ids = all.map((card) => card.id);
 	}
-	const byId = new Map((await loadCards(ctx, ids.filter((id) => !id.startsWith(DIRECTORY_ID)))).map((card) => [card.id, card]));
+	const byId = new Map((await loadCards(ctx, ids.filter((id) => !isShared(id)))).map((card) => [card.id, card]));
 	const directory = new Map((await directoryCards(ctx, ids)).map((card) => [card.id, card]));
 	const list: JsCard[] = [];
 	for (const id of ids) {

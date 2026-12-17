@@ -23,7 +23,7 @@ export function locateDirectory(pathname: string, userId: string): DirectoryTarg
 		return null;
 	}
 	if (segments[0] !== "dav" || segments[1] !== "addressbooks" || segments[2] !== userId || (segments.length !== 4 && segments.length !== 5)) return null;
-	if (segments[3] !== "directory" && !segments[3].startsWith("directory-")) return null;
+	if (segments[3] !== "directory" && !segments[3].startsWith("directory-") && !segments[3].startsWith("book-")) return null;
 	return { book: segments[3], member: segments[4] };
 }
 
@@ -42,7 +42,7 @@ function bookProperties(ctx: DavContext, book: DirectoryBook, members: () => Pro
 		{ ns: NS.dav, name: "supported-report-set", value: () => el(NS.dav, "supported-report-set", [`<CR:addressbook-multiget/>`, `<CR:addressbook-query/>`].map((report) => `<D:supported-report><D:report>${report}</D:report></D:supported-report>`).join("")) },
 		{ ns: NS.cs, name: "getctag", value: async () => el(NS.cs, "getctag", await ctag()) },
 		{ ns: NS.carddav, name: "supported-address-data", value: () => el(NS.carddav, "supported-address-data", `<CR:address-data-type content-type="text/vcard" version="3.0"/>`) },
-		{ ns: NS.carddav, name: "addressbook-description", value: () => el(NS.carddav, "addressbook-description", escapeXml(book.departmentId ? `${book.displayName}（読み取り専用）` : "会社の電話帳（読み取り専用）")) },
+		{ ns: NS.carddav, name: "addressbook-description", value: () => el(NS.carddav, "addressbook-description", escapeXml(book.departmentId || book.extra ? `${book.displayName}（読み取り専用）` : "会社の電話帳（読み取り専用）")) },
 	];
 }
 
@@ -51,7 +51,7 @@ const memberResponse = (ctx: DavContext, book: string, member: DirectoryMember, 
 /** The books as extra children of the address book home (PROPFIND Depth 1), none when the tenant has no directory. */
 export async function directoryHomeResponses(ctx: DavContext, wanted: DavElement | undefined): Promise<DavResponse[]> {
 	const out: DavResponse[] = [];
-	for (const book of await listDirectoryBooks(ctx.env)) {
+	for (const book of await listDirectoryBooks(ctx.env, ctx.email)) {
 		const cached: { value?: Promise<DirectoryMember[]> } = {};
 		const members = () => (cached.value ??= listDirectoryMembers(ctx.env, book));
 		out.push(await selectProps(wanted, { href: bookPath(ctx, book.name), props: bookProperties(ctx, book, members) }));
@@ -63,7 +63,7 @@ const readOnly = () => text(403, "The company directory is read-only", { Allow: 
 
 /** PROPFIND, REPORT, GET and HEAD of a directory book or card; every write is a 403. */
 export async function handleDirectory(request: Request, ctx: DavContext, target: DirectoryTarget): Promise<Response> {
-	const book = await findDirectoryBook(ctx.env, target.book);
+	const book = await findDirectoryBook(ctx.env, target.book, ctx.email);
 	if (!book) return text(404, "Not found");
 	if (target.member !== undefined && !MEMBER_NAME.test(target.member)) return text(400, "Invalid resource name");
 	const method = request.method;

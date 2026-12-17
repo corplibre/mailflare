@@ -679,6 +679,14 @@
       "statements": [
         "ALTER TABLE `directory_entries` ADD `reading` varchar(191) NOT NULL DEFAULT '';"
       ]
+    },
+    {
+      "name": "0046_directory_extra_books.sql",
+      "statements": [
+        "CREATE TABLE `directory_books` (\n\t`id` varchar(191) NOT NULL,\n\t`name` longtext NOT NULL,\n\t`members` longtext,\n\t`rev` bigint NOT NULL DEFAULT 0,\n\t`stamp` varchar(191) NOT NULL DEFAULT '',\n\t`updated_at` bigint NOT NULL,\n\tCONSTRAINT `directory_books_id` PRIMARY KEY(`id`)\n);",
+        "CREATE TABLE `directory_book_entries` (\n\t`book_id` varchar(191) NOT NULL,\n\t`id` varchar(191) NOT NULL,\n\t`name` longtext NOT NULL,\n\t`reading` varchar(191) NOT NULL DEFAULT '',\n\t`extension` varchar(191) NOT NULL DEFAULT '',\n\t`phone` varchar(191) NOT NULL DEFAULT '',\n\t`email` varchar(191) NOT NULL DEFAULT '',\n\t`kind` varchar(191) NOT NULL DEFAULT 'person',\n\t`body` longtext NOT NULL,\n\t`etag` longtext NOT NULL,\n\t`size` int NOT NULL,\n\t`updated_at` bigint NOT NULL\n);",
+        "CREATE UNIQUE INDEX `directory_book_entries_book_id_idx` ON `directory_book_entries` (`book_id`,`id`);"
+      ]
     }
   ]
 }
