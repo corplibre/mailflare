@@ -451,3 +451,36 @@ test("a newer directory revision is pushed to the subscriptions that sync contac
 	await push(3);
 	assert.deepEqual(sent, [], "contacts switched off");
 });
+
+test("personal cards carry their reading: written, read back, found and ordered by it", async (t) => {
+	const w = await world(t);
+	const make = (surname, given, surnameReading, givenReading) => w.create("alice", "ContactCard", { name: { components: [
+		{ kind: "surname", value: surname, ...(surnameReading ? { phonetic: surnameReading } : {}) },
+		{ kind: "given", value: given, ...(givenReading ? { phonetic: givenReading } : {}) },
+	] } });
+	const watanabe = await make("渡辺", "三郎", "ワタナベ", "サブロウ");
+	const aoki = await make("青木", "一子", "アオキ", "カズコ");
+	const sato = await make("佐藤", "花子", "サトウ", "ハナコ");
+	const get = async (id) => (await w.ok("alice", "ContactCard/get", { ids: [id] })).list[0];
+	const readings = async (id) => (await get(id)).name.components.map((part) => [part.kind, part.value, part.phonetic]);
+	assert.deepEqual(await readings(sato.id), [["given", "花子", "ハナコ"], ["surname", "佐藤", "サトウ"]]);
+	const query = async (args) => (await w.ok("alice", "ContactCard/query", args)).ids;
+	assert.deepEqual(await query({ sort: [{ property: "name" }] }), [aoki.id, sato.id, watanabe.id]);
+	for (const text of ["さとう", "サトウハナコ", "はなこ"]) {
+		assert.deepEqual(await query({ filter: { text } }), [sato.id], `text ${text}`);
+		assert.deepEqual(await query({ filter: { name: text } }), [sato.id], `name ${text}`);
+	}
+
+	// A change elsewhere keeps the readings; a renamed part has the reading sent with it, or none.
+	await w.update("alice", "ContactCard", sato.id, { phones: { p: { number: "1002" } } });
+	assert.equal((await readings(sato.id))[1][2], "サトウ");
+	await w.update("alice", "ContactCard", sato.id, { name: { components: [{ kind: "surname", value: "鈴木" }, { kind: "given", value: "花子", phonetic: "ハナコ" }] } });
+	assert.deepEqual(await readings(sato.id), [["given", "花子", "ハナコ"], ["surname", "鈴木", undefined]]);
+	assert.deepEqual(await query({ filter: { text: "さとう" } }), []);
+
+	// A reading a CardDAV client gave for a part it did not write survives a save through JMAP.
+	const half = await w.create("alice", "ContactCard", { name: { components: [{ kind: "surname", value: "高橋" }, { kind: "given", value: "", phonetic: "タカシ" }] } });
+	const card = await get(half.id);
+	assert.equal(card.name.full, "高橋");
+	assert.deepEqual(await readings(half.id), [["given", "", "タカシ"], ["surname", "高橋", undefined]]);
+});

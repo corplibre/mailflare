@@ -116,6 +116,13 @@ async function loadCards(ctx: JmapContext, ids: string[]): Promise<Card[]> {
 	return cards;
 }
 
+/** A stored card's reading, family name first (五十音 order); "" when it has none. */
+function storedReading(card: Card): string {
+	const name = parsedCard(card)?.object.name as { components?: { kind: string; phonetic?: string }[] } | undefined;
+	const read = (kind: string) => name?.components?.find((part) => part.kind === kind)?.phonetic ?? "";
+	return [read("surname"), read("given2"), read("given")].filter(Boolean).join(" ");
+}
+
 function parsedCard(card: Card) {
 	const component = readComponent(card.body, "VCARD");
 	return component && { component, object: readCard(component) };
@@ -167,18 +174,11 @@ export const contactCardGet: JmapMethodHandler = async (ctx, args) => {
 		if (card && parsed) list.push(pick(cardObject(card, parsed.object), args.properties));
 		const entry = directory.get(id);
 		const component = entry && readComponent(entry.body, "VCARD");
-		if (entry && component) list.push(pick({ ...withReading(readCard(component), entry.reading), id: entry.id, uid: entry.uid, addressBookIds: Object.fromEntries(entry.books.map((book) => [book, true])) }, args.properties));
+		if (entry && component) list.push(pick({ ...readCard(component), id: entry.id, uid: entry.uid, addressBookIds: Object.fromEntries(entry.books.map((book) => [book, true])) }, args.properties));
 	}
 	const found = new Set(list.map((card) => card.id));
 	return { accountId: ctx.accountId, state: await stateOf(ctx), list, notFound: ids.filter((id) => !found.has(id)) };
 };
-
-/** The reading goes on the family name, which holds a directory person's whole name (RFC 9553 `phonetic`). */
-function withReading(card: JsCard, reading: string): JsCard {
-	const name = card.name as { components?: { kind: string; value: string }[] } | undefined;
-	if (!reading || !name?.components) return card;
-	return { ...card, name: { ...name, components: name.components.map((part) => (part.kind === "surname" ? { ...part, phonetic: reading } : part)) } };
-}
 
 type Condition = Record<string, unknown>;
 
@@ -206,6 +206,7 @@ function matcher(filter: unknown, depth = 0): { needsBody: boolean; test: (card:
 		if (key === "inAddressBook") return (c) => (c.books ?? [BOOK_ID]).includes(String(value));
 		if (key === "uid") return (c) => c.uid === value;
 		if (key === "email") return (c) => c.emails.some((email) => email.includes(wanted));
+		if (key === "name") needsBody = true;
 		if (key === "name") return (c) => c.fn.toLowerCase().includes(wanted) || readingMatches(c, wanted);
 		if (key === "text") {
 			needsBody = true;
@@ -224,10 +225,11 @@ export const contactCardQuery: JmapMethodHandler = async (ctx, args) => {
 	if (sort.some((item) => !["name", "name/given", "name/surname"].includes(item.property))) throw new JmapError("unsupportedSort");
 	const match = matcher(args.filter);
 	let cards: Candidate[] = await allCards(ctx);
-	if (match.needsBody) {
+	// A reading is in the card's body, so ordering by it needs the bodies too.
+	if (match.needsBody || sort.length) {
 		const loaded: Card[] = [];
 		for (let i = 0; i < cards.length; i += 80) loaded.push(...(await loadCardBodies(ctx.env, ctx.auth.userId, cards.slice(i, i + 80))));
-		cards = loaded;
+		cards = loaded.map((card) => ({ ...card, reading: storedReading(card) }));
 	}
 	cards = [...cards, ...(await directoryCards(ctx))];
 	const direction = sort[0]?.isAscending === false ? -1 : 1;

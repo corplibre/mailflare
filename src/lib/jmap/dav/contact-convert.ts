@@ -19,6 +19,8 @@ const flags = (names: string[]) => Object.fromEntries(names.map((name) => [name,
 
 const NAME_KINDS = ["surname", "given", "given2", "title", "generation"] as const;
 const ADDRESS_KINDS = ["postOfficeBox", "apartment", "name", "locality", "region", "postcode", "country"] as const;
+/** How a name part is read (ふりがな): the vCard extension Android (DAVx5) and Apple contacts use. */
+const PHONETIC_PROPS = { surname: "X-PHONETIC-LAST-NAME", given: "X-PHONETIC-FIRST-NAME", given2: "X-PHONETIC-MIDDLE-NAME" } as const;
 const PHONE_FEATURES: Record<string, string> = { cell: "mobile", mobile: "mobile", voice: "voice", fax: "fax", pager: "pager", text: "text", video: "video", textphone: "textphone" };
 
 const contexts = (property: ContentLine) => {
@@ -60,6 +62,15 @@ export function readCard(card: Component): JsCard {
 	set("kind", kind);
 	const n = named(card, "N")[0];
 	const components = n ? splitText(n.value, ";").flatMap((value, i) => (NAME_KINDS[i] ? value.split(",").filter(Boolean).map((part) => ({ kind: NAME_KINDS[i], value: part })) : [])) : [];
+	for (const [kind, property] of Object.entries(PHONETIC_PROPS)) {
+		const found = named(card, property)[0];
+		const phonetic = found ? text(found).trim() : "";
+		if (!phonetic) continue;
+		// A reading without its written part keeps an empty part to sit on, so saving the name does not lose it.
+		const at = components.findIndex((component) => component.kind === kind);
+		if (at < 0) components.push({ kind: kind as (typeof NAME_KINDS)[number], value: "", phonetic } as (typeof components)[number]);
+		else components[at] = { ...components[at], phonetic } as (typeof components)[number];
+	}
 	const order = ["title", "given", "given2", "surname", "generation"];
 	components.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 	const fn = named(card, "FN")[0];
@@ -154,18 +165,23 @@ function writeMap(card: Component, names: [name: string, prefix: string][], curr
 function writeName(card: Component, name: unknown): void {
 	if (name !== undefined && name !== null && !isObject(name)) throw invalid("name", "Not a name");
 	const value = (name ?? {}) as Entry;
-	const components = (Array.isArray(value.components) ? value.components : []) as { kind?: string; value?: string }[];
+	const components = (Array.isArray(value.components) ? value.components : []) as { kind?: string; value?: string; phonetic?: string }[];
 	const unknown = components.find((part) => part.kind !== "separator" && !(NAME_KINDS as readonly string[]).includes(part.kind ?? ""));
 	if (unknown) throw invalid("name", `The name part ${unknown.kind} is not supported`);
-	const part = (kind: string) => components.filter((c) => c.kind === kind).map((c) => escapeText(str(c.value, "name", 500))).join(",");
+	const part = (kind: string) => components.filter((c) => c.kind === kind).map((c) => escapeText(str(c.value, "name", 500))).filter(Boolean).join(",");
 	replaceProps(card, ["N"], components.length ? [line("N", NAME_KINDS.map(part).join(";"))] : [line("N", ";;;;")]);
+	// The readings are the ones the new name carries: a part sent without one has none any more.
+	for (const [kind, property] of Object.entries(PHONETIC_PROPS)) {
+		const phonetic = str(components.find((c) => c.kind === kind && c.phonetic)?.phonetic, "name", 500).trim();
+		replaceProps(card, [property], phonetic ? [line(property, escapeText(phonetic))] : []);
+	}
 }
 
 /** FN is mandatory: the full name, else the parts, else the organization or the first address. */
 function fullName(next: JsCard): string {
 	const name = next.name as Entry | undefined;
 	if (typeof name?.full === "string" && name.full.trim()) return name.full.trim();
-	const parts = ((name?.components ?? []) as { kind: string; value: string }[]).filter((c) => c.kind !== "separator").map((c) => c.value).join(" ").trim();
+	const parts = ((name?.components ?? []) as { kind: string; value: string }[]).filter((c) => c.kind !== "separator").map((c) => c.value).filter(Boolean).join(" ").trim();
 	const first = (map: unknown, key: string) => (isObject(map) ? String((Object.values(map)[0] as Entry | undefined)?.[key] ?? "") : "");
 	return parts || first(next.organizations, "name") || first(next.emails, "address") || first(next.phones, "number") || "(no name)";
 }
