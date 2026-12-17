@@ -26,7 +26,7 @@ export function isRelayEndpoint(env: CloudflareEnv, endpoint: string): boolean {
 }
 
 /** One push to a subscription: plain JSON to a relay, an encrypted VAPID Web Push to a browser push service. */
-async function deliver(env: CloudflareEnv, sub: { url: string; p256dh: string; auth: string }, payload: string): Promise<Response | null> {
+export async function deliver(env: CloudflareEnv, sub: { url: string; p256dh: string; auth: string }, payload: string): Promise<Response | null> {
 	if (isRelayEndpoint(env, sub.url)) {
 		return fetch(sub.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: payload, signal: AbortSignal.timeout(10_000) }).catch(() => null);
 	}

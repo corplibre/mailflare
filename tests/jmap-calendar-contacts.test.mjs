@@ -405,3 +405,49 @@ test("directory readings: found by kana in any form, ordered by 五十音, and c
 	const [card] = (await w.ok("alice", "ContactCard/get", { ids: ["d-s"] })).list;
 	assert.deepEqual(card.name.components, [{ kind: "surname", value: "佐藤 花子", phonetic: "サトウ ハナコ" }]);
 });
+
+test("a newer directory revision is pushed to the subscriptions that sync contacts, under the contacts account", async (t) => {
+	const w = await world(t);
+	w.env.PUSH_RELAY_URLS = "https://push.example.com";
+	const sent = [];
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		sent.push({ url: String(url).split("/").pop(), body: JSON.parse(init.body) });
+		return new Response(null, { status: String(url).endsWith("/gone") ? 410 : 200 });
+	});
+	const subscribe = (name, { user = "alice", kind = "app", scopes = ["jmap", "dav"], scoped = 0, types = ["EmailDelivery", "ContactCard", "AddressBook"], verified = 1, expires = Date.now() + 60_000 } = {}) => {
+		w.sqlite.prepare("INSERT INTO api_keys (id, user_id, name, prefix, key_hash, kind, scopes, mailbox_scope_enabled, created_at) VALUES (?,?,?,?,?,?,?,?,1)").run(`k-${name}`, user, name, name, "x", kind, JSON.stringify(scopes), scoped);
+		w.sqlite.prepare("INSERT INTO jmap_push_subscriptions (id, user_id, api_key_id, device_client_id, url, p256dh, auth, verification_code, verified, types, expires_at) VALUES (?,?,?,?,?,'','','v',?,?,?)").run(`s-${name}`, user, `k-${name}`, name, `https://push.example.com/api/push/jmap/${name}`, verified, types && JSON.stringify(types), expires);
+	};
+	subscribe("phone");
+	subscribe("all-types", { user: "bob", types: null });
+	subscribe("device", { kind: "device", scopes: [], types: ["ContactCard"] });
+	subscribe("gone");
+	subscribe("mail-only", { types: ["EmailDelivery"] });
+	subscribe("no-dav", { scopes: ["jmap"] });
+	subscribe("one-mailbox", { scoped: 1 });
+	subscribe("unverified", { verified: 0 });
+	subscribe("expired", { expires: 1 });
+
+	const push = (rev, name = "佐藤 花子") => app.applyDirectoryPush(w.env, { rev, entries: [{ id: "a1", name, extension: "1002" }] });
+	await push(1);
+	assert.deepEqual(sent.map((item) => item.url).sort(), ["all-types", "device", "gone", "phone"]);
+	const body = (name) => sent.find((item) => item.url === name).body;
+	assert.deepEqual(body("phone"), { "@type": "StateChange", changed: { "mb-alice": { ContactCard: "d1", AddressBook: "d1" } } });
+	assert.deepEqual(body("all-types").changed, { "mb-bob": { ContactCard: "d1", AddressBook: "d1" } });
+	assert.deepEqual(body("device").changed, { "mb-alice": { ContactCard: "d1" } });
+	assert.equal(w.sqlite.prepare("SELECT count(*) AS n FROM jmap_push_subscriptions WHERE id = 's-gone'").get().n, 0, "a dead subscription is removed");
+
+	sent.length = 0;
+	await push(1);
+	await push(0);
+	assert.deepEqual(sent, [], "the same or an older revision announces nothing");
+	await push(2, "鈴木 一郎");
+	assert.deepEqual(sent.map((item) => item.url).sort(), ["all-types", "device", "phone"]);
+	assert.equal(body("phone").changed["mb-alice"].ContactCard, "d2");
+
+	w.sqlite.prepare("UPDATE app_settings SET dav_contacts_enabled = 0").run();
+	app.clearDavEnabledCache();
+	sent.length = 0;
+	await push(3);
+	assert.deepEqual(sent, [], "contacts switched off");
+});

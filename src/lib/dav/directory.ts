@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { directoryDepartments, directoryEntries, directoryState } from "@/db/schema";
+import { sendDirectoryPush } from "@/lib/rex/directory-push";
 import { directoryCard, type DirectoryPerson } from "./directory-card";
 
 /**
@@ -101,6 +102,9 @@ export async function applyDirectoryPush(env: CloudflareEnv, raw: unknown): Prom
 	}
 	if (state) await db.update(directoryState).set({ rev: push.rev, updatedAt: now }).where(eq(directoryState.id, "main"));
 	else await db.insert(directoryState).values({ id: "main", rev: push.rev, updatedAt: now });
+	// Only a newer revision is announced (a retry of the same one changes no client's state). The directory is stored
+	// either way; a push that fails leaves the devices to their periodic sync.
+	if (!state || push.rev > state.rev) await sendDirectoryPush(env, push.rev).catch((error) => console.warn("Directory push failed", error));
 	return { applied: true, rev: push.rev, entries: rows.length, departments: push.departments.length };
 }
 
