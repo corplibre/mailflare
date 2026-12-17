@@ -1209,6 +1209,8 @@ export const directoryEntries = sqliteTable("directory_entries", {
 	/** The ledger's stable id; also the card's resource name (`<id>.vcf`) and UID. Never the number, which can be reassigned. */
 	id: text("id").primaryKey(),
 	name: text("name").notNull(),
+	/** How the name is read (kana), for searching and 五十音 order; "" when the ledger has none. */
+	reading: text("reading").notNull().default(""),
 	extension: text("extension").notNull().default(""),
 	/** The ledger's department id ("" for none). A department is a book of its own; the whole company is the other book. */
 	departmentId: text("department_id").notNull().default(""),

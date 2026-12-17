@@ -29,3 +29,10 @@ test("backslashes, commas and line breaks stay escaped", () => {
 	const card = directoryCard({ id: "1", name: "a\\b,c\nd" }, "");
 	assert.equal(line(card, "FN"), "FN:a\\\\b\\,c\\nd");
 });
+
+test("the reading goes out as the phonetic name and sort string, only when there is one", () => {
+	const card = directoryCard({ id: "a1", name: "佐藤 花子", reading: "さとう;はなこ" }, "");
+	assert.ok(card.includes("X-PHONETIC-LAST-NAME:さとう\\;はなこ\r\n"), card);
+	assert.ok(card.includes("SORT-STRING:さとう\\;はなこ\r\n"), card);
+	assert.doesNotMatch(directoryCard({ id: "a2", name: "代表" }, ""), /PHONETIC|SORT-STRING/);
+});

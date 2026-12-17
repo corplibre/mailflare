@@ -15,13 +15,13 @@ const ID_PATTERN = /^[A-Za-z0-9._~-]{1,100}$/;
 const MAX_ENTRIES = 5000;
 const MAX_DEPARTMENTS = 500;
 const CHUNK = 10;
-const ROWS_PER_INSERT = 8;
+const ROWS_PER_INSERT = 7;
 
 export type DirectoryPush = {
 	rev: number;
 	organization?: string;
 	departments?: { id: string; name: string }[];
-	entries: { id: string; name: string; extension?: string; departmentId?: string; phone?: string; email?: string; kind?: string }[];
+	entries: { id: string; name: string; reading?: string; extension?: string; departmentId?: string; phone?: string; email?: string; kind?: string }[];
 };
 
 export class DirectoryPushError extends Error {
@@ -63,7 +63,7 @@ export function parseDirectoryPush(raw: unknown): Required<Omit<DirectoryPush, "
 		seen.add(id);
 		const departmentId = text(item.departmentId, 100);
 		// A person whose department the ledger did not list is in the company book only, not in a book that does not exist.
-		return { id, name, extension: text(item.extension, 32), departmentId: departmentIds.has(departmentId) ? departmentId : "", phone: text(item.phone, 40), email: text(item.email, 190), kind: text(item.kind, 32) || "person" };
+		return { id, name, reading: text(item.reading, 190), extension: text(item.extension, 32), departmentId: departmentIds.has(departmentId) ? departmentId : "", phone: text(item.phone, 40), email: text(item.email, 190), kind: text(item.kind, 32) || "person" };
 	});
 	return { rev: body.rev as number, organization: text(body.organization, 100), departments, entries };
 }
@@ -82,14 +82,14 @@ export async function applyDirectoryPush(env: CloudflareEnv, raw: unknown): Prom
 	const now = new Date();
 	const rows = await Promise.all(
 		push.entries.map(async (entry) => {
-			const body = directoryCard({ id: entry.id, name: entry.name, extension: entry.extension, departmentName: names.get(entry.departmentId), phone: entry.phone, email: entry.email, kind: entry.kind } satisfies DirectoryPerson, push.organization);
-			return { id: entry.id, name: entry.name, extension: entry.extension, departmentId: entry.departmentId, phone: entry.phone, email: entry.email, kind: entry.kind, body, etag: `"${(await sha256(body)).slice(0, 32)}"`, size: new TextEncoder().encode(body).byteLength };
+			const body = directoryCard({ id: entry.id, name: entry.name, reading: entry.reading, extension: entry.extension, departmentName: names.get(entry.departmentId), phone: entry.phone, email: entry.email, kind: entry.kind } satisfies DirectoryPerson, push.organization);
+			return { id: entry.id, name: entry.name, reading: entry.reading, extension: entry.extension, departmentId: entry.departmentId, phone: entry.phone, email: entry.email, kind: entry.kind, body, etag: `"${(await sha256(body)).slice(0, 32)}"`, size: new TextEncoder().encode(body).byteLength };
 		}),
 	);
 	const current = new Map((await db.select({ id: directoryEntries.id, etag: directoryEntries.etag }).from(directoryEntries)).map((row) => [row.id, row.etag]));
 	const changed = rows.filter((row) => current.get(row.id) !== row.etag);
 	const keep = rows.map((row) => row.id);
-	// Changed people are updated one by one (few change at a time); new ones go in as multi-row inserts (11 bound values a row, and D1 allows 100 a statement).
+	// Changed people are updated one by one (few change at a time); new ones go in as multi-row inserts (12 bound values a row, and D1 allows 100 a statement).
 	for (const row of changed.filter((candidate) => current.has(candidate.id))) await db.update(directoryEntries).set({ ...row, updatedAt: now }).where(eq(directoryEntries.id, row.id));
 	const added = changed.filter((candidate) => !current.has(candidate.id));
 	for (let index = 0; index < added.length; index += ROWS_PER_INSERT) await db.insert(directoryEntries).values(added.slice(index, index + ROWS_PER_INSERT).map((row) => ({ ...row, updatedAt: now })));
