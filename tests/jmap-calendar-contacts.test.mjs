@@ -17,6 +17,7 @@ const { app, newDatabase } = await loadApp("jmap-calendar-contacts", `
 	export { registerInboundInvite } from "./src/lib/calendar/invite-store.ts";
 	export { FileBucket } from "./server/runtime/file-bucket.ts";
 	export { applyDirectoryPush } from "./src/lib/dav/directory.ts";
+	export { putCard } from "./src/lib/dav/card-write.ts";
 `, {
 	// No mail leaves a test: what would be sent is collected, and an address in `failing` is refused.
 	mocks: {
@@ -483,4 +484,19 @@ test("personal cards carry their reading: written, read back, found and ordered 
 	const card = await get(half.id);
 	assert.equal(card.name.full, "高橋");
 	assert.deepEqual(await readings(half.id), [["given", "", "タカシ"], ["surname", "高橋", undefined]]);
+});
+
+test("a CardDAV client may write the UID of a JMAP-made card without its urn:uuid prefix", async (t) => {
+	const w = await world(t);
+	const made = await w.create("alice", "ContactCard", { name: { full: "山田 太郎" } });
+	const card = await w.get("alice", "ContactCard", made.id);
+	assert.match(card.uid, /^urn:uuid:/);
+	const row = () => w.sqlite.prepare("SELECT name, uid FROM dav_cards WHERE id = ?").get(made.id);
+	const put = async (name, uid) => (await app.putCard({ env: w.env, userId: "alice", email: "alice@corp.test", name: "alice", timeZone: null, origin: "https://mail.corp.test" }, name, new Request("https://mail.corp.test/dav/", { method: "PUT", headers: { "Content-Type": "text/vcard" }, body: `BEGIN:VCARD\r\nVERSION:4.0\r\nUID:${uid}\r\nFN:山田 太郎\r\nTEL:09000000003\r\nEND:VCARD\r\n` }))).status;
+
+	assert.equal(await put(row().name, card.uid.slice("urn:uuid:".length)), 204);
+	assert.equal(row().uid, card.uid, "the stored UID stays");
+	assert.deepEqual(Object.values((await w.get("alice", "ContactCard", made.id)).phones).map((phone) => phone.number), ["09000000003"]);
+	assert.equal(await put(row().name, "11111111-2222-3333-4444-555555555555"), 403, "another UID is still refused");
+	assert.equal(await put("other.vcf", card.uid.slice("urn:uuid:".length)), 403, "a second card cannot take the same UID in either form");
 });
