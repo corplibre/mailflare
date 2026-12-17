@@ -500,3 +500,26 @@ test("a CardDAV client may write the UID of a JMAP-made card without its urn:uui
 	assert.equal(await put(row().name, "11111111-2222-3333-4444-555555555555"), 403, "another UID is still refused");
 	assert.equal(await put("other.vcf", card.uid.slice("urn:uuid:".length)), 403, "a second card cannot take the same UID in either form");
 });
+
+test("an extra book limited to some logins is absent from every JMAP read of the others", async (t) => {
+	const w = await world(t);
+	const push = (rev, members) => app.applyDirectoryPush(w.env, { book: { id: "crm", name: "顧客の電話帳", members }, rev, entries: [{ id: "c_1", name: "顧客 一郎", phone: "+81300000001" }] });
+	const books = async (who) => (await w.ok(who, "AddressBook/get", {})).list.map((book) => book.id);
+	const cards = async (who) => (await w.ok(who, "ContactCard/query", {})).ids;
+	const state = async (who) => (await w.ok(who, "ContactCard/get", { ids: [] })).state;
+	const before = await state("bob");
+	await push(1, ["alice@corp.test"]);
+	assert.deepEqual(await books("alice"), ["default", "book-crm"]);
+	assert.deepEqual(await cards("alice"), ["b-crm_c_1"]);
+	assert.deepEqual((await w.ok("alice", "ContactCard/query", { filter: { inAddressBook: "book-crm" } })).ids, ["b-crm_c_1"]);
+	assert.deepEqual((await w.ok("alice", "ContactCard/get", { ids: ["b-crm_c_1"] })).list[0].addressBookIds, { "book-crm": true });
+	assert.deepEqual(await books("bob"), ["default"]);
+	assert.deepEqual(await cards("bob"), []);
+	assert.deepEqual((await w.ok("bob", "ContactCard/get", { ids: ["b-crm_c_1"] })).notFound, ["b-crm_c_1"]);
+	assert.equal(await state("bob"), before, "a book bob cannot see does not change his state");
+	// Losing the book changes the state, so a client that synced it fetches again.
+	const had = await state("alice");
+	await push(2, ["bob@corp.test"]);
+	assert.notEqual(await state("alice"), had);
+	assert.deepEqual(await cards("alice"), []);
+});

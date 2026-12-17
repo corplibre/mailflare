@@ -1240,6 +1240,40 @@ export const directoryState = sqliteTable("directory_state", {
 });
 
 /**
+ * Read-only books pushed on their own, beside the ledger's directory (a CRM's people, one store's extensions). `members`
+ * is a JSON list of the login addresses that may see the book; null means every user of the tenant.
+ */
+export const directoryBooks = sqliteTable("directory_books", {
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	members: text("members"),
+	rev: integer("rev").notNull().default(0),
+	/** Content hash of name, members and cards: it changes exactly when a client has to fetch again. */
+	stamp: text("stamp").notNull().default(""),
+	updatedAt: timestamp("updated_at").notNull().$defaultFn(() => new Date()),
+});
+
+/** The cards of those books; the columns mean what they do in `directory_entries`. */
+export const directoryBookEntries = sqliteTable(
+	"directory_book_entries",
+	{
+		bookId: text("book_id").notNull(),
+		id: text("id").notNull(),
+		name: text("name").notNull(),
+		reading: text("reading").notNull().default(""),
+		extension: text("extension").notNull().default(""),
+		phone: text("phone").notNull().default(""),
+		email: text("email").notNull().default(""),
+		kind: text("kind").notNull().default("person"),
+		body: text("body").notNull(),
+		etag: text("etag").notNull(),
+		size: integer("size").notNull(),
+		updatedAt: timestamp("updated_at").notNull().$defaultFn(() => new Date()),
+	},
+	(t) => [uniqueIndex("directory_book_entries_book_id_idx").on(t.bookId, t.id)],
+);
+
+/**
  * Change log of the DAV collections, written only by the `dav_changes_*` triggers
  * (never from application code). A resource's ETag is the newest `seq` for its
  * `(collection_id, object_key)`; a collection's sync token embeds the newest `seq`.
