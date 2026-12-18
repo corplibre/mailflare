@@ -1154,6 +1154,13 @@
         "CREATE TABLE `directory_book_entries` (\n\t`book_id` text NOT NULL,\n\t`id` text NOT NULL,\n\t`name` text NOT NULL,\n\t`reading` text DEFAULT '' NOT NULL,\n\t`extension` text DEFAULT '' NOT NULL,\n\t`phone` text DEFAULT '' NOT NULL,\n\t`email` text DEFAULT '' NOT NULL,\n\t`kind` text DEFAULT 'person' NOT NULL,\n\t`body` text NOT NULL,\n\t`etag` text NOT NULL,\n\t`size` integer NOT NULL,\n\t`updated_at` integer NOT NULL\n);",
         "CREATE UNIQUE INDEX `directory_book_entries_book_id_idx` ON `directory_book_entries` (`book_id`,`id`);"
       ]
+    },
+    {
+      "name": "0122_directory_book_revoked.sql",
+      "statements": [
+        "ALTER TABLE `directory_books` ADD `revoked` text;",
+        "ALTER TABLE `directory_books` ADD `closed_at` integer;"
+      ]
     }
   ]
 }

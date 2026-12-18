@@ -20,6 +20,8 @@ export const EXTRA_PREFIX = "book-";
 const BOOK_ID_PATTERN = /^[A-Za-z0-9-]{1,40}$/;
 const MAX_BOOKS = 100;
 const MAX_MEMBERS = 500;
+/** How long a login that lost a book (or the people of a closed one) still see it, empty, so their next sync clears the copies. */
+const EMPTY_KEEP_MS = 30 * 24 * 3600 * 1000;
 const ID_PATTERN = /^[A-Za-z0-9._~-]{1,100}$/;
 const MAX_ENTRIES = 5000;
 const MAX_DEPARTMENTS = 500;
@@ -117,21 +119,24 @@ export async function applyDirectoryPush(env: CloudflareEnv, raw: unknown): Prom
 	return { applied: true, rev: push.rev, entries: rows.length, departments: push.departments.length };
 }
 
-function parseBook(raw: unknown): { id: string; name: string; members: string[] | null } {
+function parseBook(raw: unknown): { id: string; name: string; members: string[] | null; close: boolean } {
 	const book = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
 	const id = text(book.id, 100);
 	const name = text(book.name, 100);
 	if (!BOOK_ID_PATTERN.test(id) || !name) throw new DirectoryPushError(400, "A book needs an id (letters, digits, -; at most 40) and a name");
-	if (book.members === undefined || book.members === null) return { id, name, members: null };
+	if (book.close !== undefined && typeof book.close !== "boolean") throw new DirectoryPushError(400, "close must be true or false");
+	const close = book.close === true;
+	if (book.members === undefined || book.members === null) return { id, name, members: null, close };
 	// A list that is not one must not turn into "everyone"; an empty list is "nobody".
 	if (!Array.isArray(book.members) || book.members.length > MAX_MEMBERS || !book.members.every((member) => typeof member === "string" && member.includes("@"))) throw new DirectoryPushError(400, `members must be a list of at most ${MAX_MEMBERS} e-mail addresses`);
-	return { id, name, members: [...new Set((book.members as string[]).map((member) => member.trim().toLowerCase()))].sort() };
+	return { id, name, members: [...new Set((book.members as string[]).map((member) => member.trim().toLowerCase()))].sort(), close };
 }
 
 /** Replace one extra book with the pushed snapshot; the rules are those of the directory, the revision is the book's own. */
 async function applyBookPush(env: CloudflareEnv, raw: Record<string, unknown>): Promise<{ applied: boolean; rev: number; entries: number; departments: number }> {
-	const { id: bookId, name, members } = parseBook(raw.book);
-	const push = parseDirectoryPush({ ...raw, departments: [] });
+	const { id: bookId, name, members, close } = parseBook(raw.book);
+	// A closed book is pushed empty.
+	const push = parseDirectoryPush({ ...raw, departments: [], ...(close ? { entries: [] } : {}) });
 	const db = getDb(env);
 	const [held] = await db.select().from(directoryBooks).where(eq(directoryBooks.id, bookId)).limit(1);
 	if (held && push.rev < held.rev) return { applied: false, rev: held.rev, entries: 0, departments: 0 };
@@ -148,32 +153,61 @@ async function applyBookPush(env: CloudflareEnv, raw: Record<string, unknown>): 
 	const gone = [...current.keys()].filter((id) => !keep.has(id));
 	for (let index = 0; index < gone.length; index += 50) await db.delete(directoryBookEntries).where(and(eq(directoryBookEntries.bookId, bookId), inArray(directoryBookEntries.id, gone.slice(index, index + 50))));
 	// Who may see the book is written before any new card, so a card never shows under the previous list.
-	const book = { name, members: members && JSON.stringify(members), rev: push.rev, updatedAt: now };
+	// Whoever lost the book is remembered, so they get it empty (not a 404, which leaves their copies in place) for a while.
+	const kept = new Map(Object.entries(parseRevoked(held?.revoked)).filter(([, since]) => now.getTime() - since < EMPTY_KEEP_MS));
+	if (held && held.members !== null) for (const login of JSON.parse(held.members) as string[]) if (!members?.includes(login) && members !== null) kept.set(login, kept.get(login) ?? now.getTime());
+	if (held && held.members === null && members !== null) kept.set("*", kept.get("*") ?? now.getTime());
+	for (const login of members ?? []) kept.delete(login);
+	if (members === null) kept.clear();
+	const book = { name, members: members && JSON.stringify(members), revoked: kept.size ? JSON.stringify(Object.fromEntries(kept)) : null, closedAt: close ? held?.closedAt ?? now.getTime() : null, rev: push.rev, updatedAt: now };
 	if (held) await db.update(directoryBooks).set(book).where(eq(directoryBooks.id, bookId));
 	else await db.insert(directoryBooks).values({ ...book, id: bookId });
 	const changed = rows.filter((row) => current.get(row.id) !== row.etag);
 	for (const row of changed.filter((candidate) => current.has(candidate.id))) await db.update(directoryBookEntries).set({ ...row, updatedAt: now }).where(and(eq(directoryBookEntries.bookId, bookId), eq(directoryBookEntries.id, row.id)));
 	const added = changed.filter((candidate) => !current.has(candidate.id));
 	for (let index = 0; index < added.length; index += ROWS_PER_INSERT) await db.insert(directoryBookEntries).values(added.slice(index, index + ROWS_PER_INSERT).map((row) => ({ ...row, updatedAt: now })));
-	const stamp = (await sha256(JSON.stringify([name, members, rows.map((row) => `${row.id}${row.etag}`).sort()]))).slice(0, 16);
+	const stamp = (await sha256(JSON.stringify([name, members, close, [...kept.keys()].sort(), rows.map((row) => `${row.id}${row.etag}`).sort()]))).slice(0, 16);
 	await db.update(directoryBooks).set({ stamp }).where(eq(directoryBooks.id, bookId));
 	if (stamp !== held?.stamp) await sendDirectoryPush(env, `b${stamp}`).catch((error) => console.warn("Directory push failed", error));
 	return { applied: true, rev: push.rev, entries: rows.length, departments: 0 };
 }
 
-export type DirectoryBook = { name: string; displayName: string; /** "" for the whole company. */ departmentId: string; /** The id of an extra book. */ extra?: string; stamp?: string };
+export type DirectoryBook = { name: string; displayName: string; /** "" for the whole company. */ departmentId: string; /** The id of an extra book. */ extra?: string; stamp?: string; /** Shown to this login with no cards: it lost the book, or the book is closed. */ empty?: boolean };
+
+function parseRevoked(raw: string | null | undefined): Record<string, number> {
+	try {
+		const value = raw ? JSON.parse(raw) : {};
+		return value && typeof value === "object" ? (value as Record<string, number>) : {};
+	} catch {
+		return {};
+	}
+}
 
 /** The extra books this login may see and that have someone in them. */
 export async function listExtraBooks(env: CloudflareEnv, email: string): Promise<DirectoryBook[]> {
 	const db = getDb(env);
 	const books = await db.select().from(directoryBooks);
 	if (!books.length) return [];
-	const used = new Set((await db.selectDistinct({ id: directoryBookEntries.bookId }).from(directoryBookEntries)).map((row) => row.id));
 	const login = email.toLowerCase();
-	return books
-		.filter((book) => used.has(book.id) && (book.members === null || (JSON.parse(book.members) as string[]).includes(login)))
-		.sort((a, b) => a.name.localeCompare(b.name, "ja") || a.id.localeCompare(b.id))
-		.map((book) => ({ name: `${EXTRA_PREFIX}${book.id}`, displayName: book.name, departmentId: "", extra: book.id, stamp: book.stamp }));
+	const now = Date.now();
+	const recent = (since: number | undefined) => since !== undefined && now - since < EMPTY_KEEP_MS;
+	const out: DirectoryBook[] = [];
+	for (const book of books) {
+		const member = book.members === null || (JSON.parse(book.members) as string[]).includes(login);
+		const revoked = parseRevoked(book.revoked);
+		// A closed book, or one this login lost, is still listed for a while, empty: a client that is told it is gone
+		// (404) keeps its copies; one that is told it is empty clears them.
+		let empty = false;
+		if (member && book.closedAt !== null) {
+			if (!recent(book.closedAt)) continue;
+			empty = true;
+		} else if (!member) {
+			if (!recent(revoked[login] ?? revoked["*"])) continue;
+			empty = true;
+		}
+		out.push({ name: `${EXTRA_PREFIX}${book.id}`, displayName: book.name, departmentId: "", extra: book.id, stamp: book.stamp, empty, sortName: book.name, sortId: book.id } as DirectoryBook & { sortName: string; sortId: string });
+	}
+	return (out as (DirectoryBook & { sortName: string; sortId: string })[]).sort((a, b) => a.sortName.localeCompare(b.sortName, "ja") || a.sortId.localeCompare(b.sortId)).map(({ sortName: _n, sortId: _i, ...book }) => book);
 }
 
 /** The books this login sees: the company book and one per department (when there is anything in the directory), then the extra books. */
@@ -184,7 +218,8 @@ export async function listDirectoryBooks(env: CloudflareEnv, email: string): Pro
 async function listLedgerBooks(env: CloudflareEnv): Promise<DirectoryBook[]> {
 	const db = getDb(env);
 	const total = await db.select({ n: sql<number>`count(*)` }).from(directoryEntries);
-	if (!Number(total[0]?.n ?? 0)) return [];
+	// Once a ledger has been pushed the company book stays, even empty: a 404 would leave the copies on the devices.
+	if (!Number(total[0]?.n ?? 0) && !(await db.select({ id: directoryState.id }).from(directoryState).limit(1)).length) return [];
 	const departments = await db.select({ id: directoryDepartments.id, name: directoryDepartments.name }).from(directoryDepartments);
 	const used = new Set((await db.selectDistinct({ id: directoryEntries.departmentId }).from(directoryEntries)).map((row) => row.id));
 	return [
@@ -202,6 +237,7 @@ export type DirectoryMember = { name: string; etag: string; updatedAt: Date; siz
 
 /** The cards of a book. A department book holds that department's people; the company book holds everyone. */
 export async function listDirectoryMembers(env: CloudflareEnv, book: DirectoryBook, names?: string[]): Promise<DirectoryMember[]> {
+	if (book.empty) return [];
 	const db = getDb(env);
 	const table = book.extra ? directoryBookEntries : directoryEntries;
 	const scope = book.extra ? eq(directoryBookEntries.bookId, book.extra) : book.departmentId ? eq(directoryEntries.departmentId, book.departmentId) : undefined;
