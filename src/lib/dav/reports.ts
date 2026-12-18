@@ -3,11 +3,14 @@ import { CALENDAR_CHUNK, endedBefore, hiddenCalendarNames, isDavMaster, listCale
 import { cardMatches, CARD_CHUNK, listCards, liveCardNames, loadCardBodies, loadCardMetaByNames, MAX_CARDS, planCardChunks, type PropFilter, type TextMatch } from "./card-store";
 import { changesSince, currentSeq, ensureSyncState, etagSeqs, formatSyncToken } from "./changes";
 import { calendarMember, cardMember, collectionIdFor, collectionPath, etagOf, listMembers, memberResponse, type Area, type DavContext, type Member } from "./collections";
-import { inChunks, NS, precondition, streamMultistatus, text, wantedProps } from "./common";
+import { BASE_HEADERS, inChunks, NS, precondition, streamMultistatus, text, wantedProps } from "./common";
 import type { DavElement } from "./xml";
 import type { DavResponse } from "./xml-writer";
 import { calendarCollectionId } from "./changes";
 import type { CalendarResource } from "./calendar-render";
+import type { DataLimit } from "./calendar-expand";
+import { busyPeriods, MAX_FREE_BUSY_WINDOW_MS, type BusyPeriod } from "./free-busy";
+import { formatIcsUtc, joinIcsLines } from "@/lib/calendar/ics";
 
 /** Hrefs one multiget may name; more is 403 `number-of-matches-within-limits`. */
 export const MAX_MULTIGET_HREFS = 200;
@@ -44,14 +47,30 @@ export function memberNameFromHref(raw: string, area: Area, ctx: DavContext): st
 	return MEMBER_NAME.test(name) && name.endsWith(area === "calendars" ? ".ics" : ".vcf") ? name : null;
 }
 
-/** A `calendar-data` or `address-data` request this server cannot honour: expansion, recurrence limiting, another media type or version. */
+/** A `calendar-data` or `address-data` request this server cannot honour: another media type or version. Expansion and recurrence limiting are served (`dataLimitOf`). */
 function unsupportedData(wanted: DavElement | undefined, area: Area): boolean {
 	const data = wanted?.children.find((child) => child.ns === (area === "calendars" ? NS.caldav : NS.carddav) && child.name === (area === "calendars" ? "calendar-data" : "address-data"));
 	if (!data) return false;
-	if (data.children.some((child) => ["expand", "limit-recurrence-set"].includes(child.name))) return true;
 	const type = data.attrs["content-type"];
 	const version = data.attrs.version;
 	return area === "calendars" ? (!!type && type !== "text/calendar") || (!!version && version !== "2.0") : (!!type && !["text/vcard", "text/x-vcard"].includes(type));
+}
+
+/**
+ * The `expand` or `limit-recurrence-set` inside a `calendar-data` request, with its UTC window: `null` when there is none,
+ * `"invalid"` when it is malformed (both at once, no or unreadable start and end, an empty window), `"too-wide"` above the
+ * longest window one answer may span (the same bound as a free-busy-query, which keeps every series' occurrences few).
+ */
+function dataLimitOf(wanted: DavElement | undefined): DataLimit | null | "invalid" | "too-wide" {
+	const data = wanted?.children.find((child) => child.ns === NS.caldav && child.name === "calendar-data");
+	const found = data?.children.filter((child) => child.ns === NS.caldav && ["expand", "limit-recurrence-set"].includes(child.name)) ?? [];
+	if (!found.length) return null;
+	if (found.length > 1) return "invalid";
+	const start = utcValue(found[0].attrs.start);
+	const end = utcValue(found[0].attrs.end);
+	if (start === null || end === null || end <= start) return "invalid";
+	if (end - start > MAX_FREE_BUSY_WINDOW_MS) return "too-wide";
+	return { mode: found[0].name === "expand" ? "expand" : "limit", start: new Date(start), end: new Date(end) };
 }
 
 const notFound = (area: Area, ctx: DavContext, name: string): DavResponse => ({ href: collectionPath(area, ctx.userId) + name, status: 404 });
@@ -129,12 +148,12 @@ const wantsData = (wanted: DavElement | undefined, area: Area) => wanted?.name =
 const wantsCalendarBody = (wanted: DavElement | undefined) => wanted?.name === "prop" && wanted.children.some((child) => (child.ns === NS.caldav && child.name === "calendar-data") || (child.ns === NS.dav && child.name === "getcontentlength"));
 
 /** Calendar resources as response chunks: each chunk (cut by stored size) has its bodies loaded only when the answer renders them, and they are dropped with it. */
-export async function* respondCalendar(ctx: DavContext, resources: CalendarResource[], seqs: Map<string, number>, wanted: DavElement | undefined): AsyncGenerator<DavResponse[]> {
+export async function* respondCalendar(ctx: DavContext, resources: CalendarResource[], seqs: Map<string, number>, wanted: DavElement | undefined, dataLimit: DataLimit | null = null): AsyncGenerator<DavResponse[]> {
 	if (!resources.length) yield [];
 	const bodies = wantsCalendarBody(wanted);
 	for (const plan of planCalendarChunks(resources)) {
 		if (bodies) await withStored(ctx.env, ctx.userId, plan);
-		yield await Promise.all(plan.map((resource) => memberResponse("calendars", ctx, calendarMember(resource, seqs, ctx.timeZone), wanted)));
+		yield await Promise.all(plan.map((resource) => memberResponse("calendars", ctx, calendarMember(resource, seqs, ctx.timeZone, dataLimit), wanted)));
 		releaseStored(plan);
 	}
 }
@@ -144,7 +163,7 @@ async function* respond(area: Area, ctx: DavContext, members: Member[], wanted: 
 	yield* inChunks(members, 90, (chunk) => Promise.all(chunk.map((member) => memberResponse(area, ctx, member, wanted))));
 }
 
-async function multiget(area: Area, ctx: DavContext, root: DavElement, wanted: DavElement | undefined): Promise<Response> {
+async function multiget(area: Area, ctx: DavContext, root: DavElement, wanted: DavElement | undefined, dataLimit: DataLimit | null): Promise<Response> {
 	const hrefs = children(root, NS.dav, "href");
 	if (hrefs.length > MAX_MULTIGET_HREFS) return tooMany();
 	const names = new Set<string>();
@@ -165,7 +184,7 @@ async function multiget(area: Area, ctx: DavContext, root: DavElement, wanted: D
 				const resources = await loadCalendarByNames(ctx.env, ctx.userId, slice, false);
 				const seqs = await etagSeqs(ctx.env, collectionIdFor(area, ctx.userId), resources.map((resource) => resource.id));
 				for (const resource of resources) found.add(resource.name);
-				for await (const part of respondCalendar(ctx, resources, seqs, wanted)) yield part;
+				for await (const part of respondCalendar(ctx, resources, seqs, wanted, dataLimit)) yield part;
 			} else {
 				const metas = await loadCardMetaByNames(ctx.env, ctx.userId, slice);
 				const seqs = await etagSeqs(ctx.env, collectionIdFor(area, ctx.userId), metas.map((card) => card.id));
@@ -183,7 +202,7 @@ async function multiget(area: Area, ctx: DavContext, root: DavElement, wanted: D
 	return streamMultistatus(chunks(), { href: collectionPath(area, ctx.userId), trailer });
 }
 
-async function calendarQuery(ctx: DavContext, root: DavElement, wanted: DavElement | undefined): Promise<Response> {
+async function calendarQuery(ctx: DavContext, root: DavElement, wanted: DavElement | undefined, dataLimit: DataLimit | null): Promise<Response> {
 	const area = "calendars";
 	const query = parseCalendarFilter(root);
 	if (query === "invalid") return invalidFilter(area);
@@ -237,7 +256,44 @@ async function calendarQuery(ctx: DavContext, root: DavElement, wanted: DavEleme
 	}
 	await withOverrides(ctx.env, ctx.userId, matched.filter((resource) => !loaded.has(resource.id)));
 	const seqs = await etagSeqs(ctx.env, calendarCollectionId(ctx.userId), matched.map((resource) => resource.id));
-	return streamMultistatus(respondCalendar(ctx, matched, seqs, wanted), { href, trailer: () => (truncated ? [{ href, status: 507, error: "<D:number-of-matches-within-limits/>" }] : []) });
+	return streamMultistatus(respondCalendar(ctx, matched, seqs, wanted, dataLimit), { href, trailer: () => (truncated ? [{ href, status: 507, error: "<D:number-of-matches-within-limits/>" }] : []) });
+}
+
+/** `FREEBUSY` values for one kind of busy time: `start/end` pairs in UTC, comma-separated. */
+const freebusyLine = (type: "BUSY" | "BUSY-TENTATIVE", periods: BusyPeriod[]) => (periods.length ? [`FREEBUSY;FBTYPE=${type}:${periods.map((period) => `${formatIcsUtc(new Date(period.start))}/${formatIcsUtc(new Date(period.end))}`).join(",")}`] : []);
+
+/** The parts of `tentative` that no `confirmed` period covers, so the two lists never overlap (a confirmed stretch wins). */
+function withoutCovered(tentative: BusyPeriod[], confirmed: BusyPeriod[]): BusyPeriod[] {
+	const out: BusyPeriod[] = [];
+	for (const period of tentative) {
+		let pieces = [{ ...period }];
+		for (const cover of confirmed) {
+			pieces = pieces.flatMap((piece) => (cover.end <= piece.start || cover.start >= piece.end ? [piece] : [...(piece.start < cover.start ? [{ ...piece, end: cover.start }] : []), ...(piece.end > cover.end ? [{ ...piece, start: cover.end }] : [])]));
+		}
+		out.push(...pieces);
+	}
+	return out;
+}
+
+/**
+ * CalDAV `free-busy-query` (RFC 4791 section 7.10): when this calendar is busy in a window, as a VFREEBUSY and nothing
+ * else (no title, place or guests). It answers for the user's own calendar only and shares its source with the JMAP
+ * `Principal/getAvailability`: declined, cancelled and unanswered events and TRANSP:TRANSPARENT ones are free time, a
+ * tentative event is BUSY-TENTATIVE, overlapping events are merged. A window is at most MAX_FREE_BUSY_WINDOW_MS long.
+ */
+async function freeBusyQuery(ctx: DavContext, root: DavElement): Promise<Response> {
+	const ranges = children(root, NS.caldav, "time-range");
+	if (ranges.length !== 1) return text(400, "A free-busy-query needs exactly one time-range");
+	const start = utcValue(ranges[0].attrs.start);
+	const end = utcValue(ranges[0].attrs.end);
+	if (start === null || end === null) return text(400, "The time-range needs a start and an end in UTC (YYYYMMDDTHHMMSSZ)");
+	if (end <= start) return text(400, "The time-range must end after it starts");
+	if (end - start > MAX_FREE_BUSY_WINDOW_MS) return tooMany();
+	const periods = await busyPeriods(ctx.env, ctx.userId, ctx.timeZone, new Date(start), new Date(end));
+	const confirmed = periods.filter((period) => period.busyStatus === "confirmed");
+	const tentative = withoutCovered(periods.filter((period) => period.busyStatus === "tentative"), confirmed);
+	const body = joinIcsLines(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mailflare//Calendar//EN", "BEGIN:VFREEBUSY", `DTSTART:${formatIcsUtc(new Date(start))}`, `DTEND:${formatIcsUtc(new Date(end))}`, `DTSTAMP:${formatIcsUtc(new Date())}`, ...freebusyLine("BUSY", confirmed), ...freebusyLine("BUSY-TENTATIVE", tentative), "END:VFREEBUSY", "END:VCALENDAR"]);
+	return new Response(body, { status: 200, headers: { ...BASE_HEADERS, "Content-Type": "text/calendar; charset=utf-8" } });
 }
 
 async function addressBookQuery(ctx: DavContext, root: DavElement, wanted: DavElement | undefined): Promise<Response> {
@@ -313,12 +369,16 @@ async function syncCollection(area: Area, ctx: DavContext, root: DavElement, wan
 /** REPORT on a calendar or address book collection. The body has been size-checked and parsed already. */
 export async function handleReport(area: Area, ctx: DavContext, root: DavElement): Promise<Response> {
 	const wanted = wantedProps(root);
-	const known = area === "calendars" ? ["calendar-multiget", "calendar-query"] : ["addressbook-multiget", "addressbook-query"];
+	const known = area === "calendars" ? ["calendar-multiget", "calendar-query", "free-busy-query"] : ["addressbook-multiget", "addressbook-query"];
 	const inArea = root.ns === (area === "calendars" ? NS.caldav : NS.carddav) && known.includes(root.name);
 	const sync = root.ns === NS.dav && root.name === "sync-collection";
 	if (!inArea && !sync) return precondition(403, "supported-report");
 	if (!sync && unsupportedData(wanted, area)) return precondition(403, area === "calendars" ? "supported-calendar-data" : "supported-address-data", area === "calendars" ? "C" : "CR");
 	if (sync) return syncCollection(area, ctx, root, wanted);
-	if (root.name.endsWith("multiget")) return multiget(area, ctx, root, wanted);
-	return area === "calendars" ? calendarQuery(ctx, root, wanted) : addressBookQuery(ctx, root, wanted);
+	if (root.name === "free-busy-query") return freeBusyQuery(ctx, root);
+	const dataLimit = area === "calendars" ? dataLimitOf(wanted) : null;
+	if (dataLimit === "invalid") return text(400, "calendar-data takes one expand or limit-recurrence-set, with a start and an end in UTC (YYYYMMDDTHHMMSSZ)");
+	if (dataLimit === "too-wide") return tooMany();
+	if (root.name.endsWith("multiget")) return multiget(area, ctx, root, wanted, dataLimit);
+	return area === "calendars" ? calendarQuery(ctx, root, wanted, dataLimit) : addressBookQuery(ctx, root, wanted);
 }
