@@ -233,8 +233,9 @@ test("an extra book is pushed on its own and leaves the directory alone", async 
 	assert.equal((await applyDirectoryPush(env, CRM(0))).applied, false);
 	await applyDirectoryPush(env, SNAPSHOT(11));
 	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 200);
+	// An empty push empties the book; it is still listed (a 404 would leave the copies on the devices).
 	await applyDirectoryPush(env, CRM(2, undefined, []));
-	assert.equal((await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:displayname/>"))).status, 404);
+	assert.deepEqual(names(await (await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:getetag/>"), "1")).text()), []);
 });
 
 test("a book limited to some logins does not exist for anyone else", async (t) => {
@@ -249,6 +250,53 @@ test("a book limited to some logins does not exist for anyone else", async (t) =
 	}
 	await applyDirectoryPush(env, CRM(2, ["U1@One.test"]));
 	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 200);
+});
+
+test("a login that lost a book sees it empty, so its next sync clears the copies; it is gone after 30 days", async (t) => {
+	const { env, key, database } = await fixture(t);
+	const card = () => dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key });
+	const home = async () => (await (await propfind(env, BOOK, key, PROP("<A:displayname/>"), "1")).text());
+	const ctag = async () => (await (await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:getctag xmlns:A=\"http://calendarserver.org/ns/\"/>"))).text());
+	await applyDirectoryPush(env, CRM(1, ["u1@one.test"]));
+	assert.equal((await card()).status, 200);
+	const before = await ctag();
+	await applyDirectoryPush(env, CRM(2, ["u2@one.test"]));
+	// Listed, no cards, no card reachable, and the CTag moved so the client looks again.
+	assert.match(await home(), /book-crm\//);
+	assert.deepEqual(names(await (await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:getetag/>"), "1")).text()), []);
+	assert.equal((await card()).status, 404);
+	assert.notEqual(await ctag(), before);
+	// Someone who never had it still sees nothing.
+	await applyDirectoryPush(env, CRM(3, ["u2@one.test", "u3@one.test"]));
+	assert.match(await home(), /book-crm\//);
+	// Being given it back restores the cards.
+	await applyDirectoryPush(env, CRM(4, ["u1@one.test"]));
+	assert.equal((await card()).status, 200);
+	// Lost again, then the 30 days pass: not listed any more.
+	await applyDirectoryPush(env, CRM(5, ["u2@one.test"]));
+	database.db.prepare("UPDATE directory_books SET revoked = ? WHERE id = 'crm'").run(JSON.stringify({ "u1@one.test": Date.now() - 31 * 24 * 3600 * 1000 }));
+	assert.doesNotMatch(await home(), /book-crm\//);
+	assert.equal((await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:displayname/>"), "1")).status, 404);
+});
+
+test("a book made for everyone, then limited, is empty for those left out; a login that was never named never sees it", async (t) => {
+	const { env, key } = await fixture(t);
+	await applyDirectoryPush(env, CRM(1));
+	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 200);
+	await applyDirectoryPush(env, CRM(2, ["u2@one.test"]));
+	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 404);
+	assert.match(await (await propfind(env, BOOK, key, PROP("<A:displayname/>"), "1")).text(), /book-crm\//);
+});
+
+test("a closed book stays, empty, for its people, then goes", async (t) => {
+	const { env, key, database } = await fixture(t);
+	await applyDirectoryPush(env, CRM(1));
+	await applyDirectoryPush(env, { ...CRM(2), book: { id: "crm", name: "顧客の電話帳", close: true } });
+	assert.match(await (await propfind(env, BOOK, key, PROP("<A:displayname/>"), "1")).text(), /book-crm\//);
+	assert.equal((await dav(env, "GET", `${BOOK}book-crm/c1.vcf`, { key })).status, 404);
+	database.db.prepare("UPDATE directory_books SET closed_at = ? WHERE id = 'crm'").run(Date.now() - 31 * 24 * 3600 * 1000);
+	assert.equal((await propfind(env, `${BOOK}book-crm/`, key, PROP("<A:displayname/>"), "1")).status, 404);
+	await assert.rejects(applyDirectoryPush(env, { ...CRM(3), book: { id: "crm", name: "x", close: "yes" } }), /close/);
 });
 
 test("a malformed member list or book id is refused, never read as everyone", async (t) => {

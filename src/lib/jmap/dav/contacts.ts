@@ -167,7 +167,7 @@ async function directoryCards(ctx: JmapContext, ids?: string[]): Promise<Directo
 	}
 
 	// Only the books listed for this login are read, whatever the ids ask for.
-	const visible = new Map(books.flatMap((book) => (book.extra ? [[book.extra, book.name] as const] : [])));
+	const visible = new Map(books.flatMap((book) => (book.extra && !book.empty ? [[book.extra, book.name] as const] : [])));
 	const wanted = ids
 		?.filter((id) => id.startsWith(EXTRA_ID) && id.includes("_"))
 		.map((id) => ({ book: id.slice(EXTRA_ID.length, id.indexOf("_")), entry: id.slice(id.indexOf("_") + 1) }))

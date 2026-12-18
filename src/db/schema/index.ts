@@ -1247,6 +1247,10 @@ export const directoryBooks = sqliteTable("directory_books", {
 	id: text("id").primaryKey(),
 	name: text("name").notNull(),
 	members: text("members"),
+	/** JSON `{login: ms}` of the logins that lost the book (`"*"`: everyone but the members, when a book for all became a limited one); they see it empty for a while. */
+	revoked: text("revoked"),
+	/** When the book was closed (ms): its people see it empty for a while, then not at all. */
+	closedAt: integer("closed_at"),
 	rev: integer("rev").notNull().default(0),
 	/** Content hash of name, members and cards: it changes exactly when a client has to fetch again. */
 	stamp: text("stamp").notNull().default(""),
