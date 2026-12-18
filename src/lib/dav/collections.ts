@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import { davCollections } from "@/db/schema";
 import { validTimeZone } from "@/lib/calendar/feed";
+import { applyDataLimit, type DataLimit } from "./calendar-expand";
 import { calendarTimezoneObject, renderCalendarObject, resourceUpdatedAt, type CalendarResource } from "./calendar-render";
 import { countCalendar, LIST_PAGE, MAX_LISTED, pageCalendar } from "./calendar-store";
 import { ensureSyncState, etagFromSeq, formatSyncToken, currentSeq, addressBookCollectionId, calendarCollectionId } from "./changes";
@@ -18,7 +19,7 @@ export const collectionIdFor = (area: Area, userId: string) => (area === "calend
 
 const RESOURCE_LIMIT = 1_048_576;
 const REPORTS: Record<Area, string[]> = {
-	calendars: [`<C:calendar-multiget/>`, `<C:calendar-query/>`, `<D:sync-collection/>`],
+	calendars: [`<C:calendar-multiget/>`, `<C:calendar-query/>`, `<C:free-busy-query/>`, `<D:sync-collection/>`],
 	addressbooks: [`<CR:addressbook-multiget/>`, `<CR:addressbook-query/>`, `<D:sync-collection/>`],
 };
 // PROPPATCH is not served, so write-properties is not claimed.
@@ -41,9 +42,9 @@ const once = <T>(make: () => T): (() => T) => {
 	};
 };
 
-export function calendarMember(resource: CalendarResource, seqs: Map<string, number>, userZone?: string | null): Member {
+export function calendarMember(resource: CalendarResource, seqs: Map<string, number>, userZone?: string | null, dataLimit: DataLimit | null = null): Member {
 	const updatedAt = resourceUpdatedAt(resource);
-	return { name: resource.name, etag: etagOf(seqs, resource.id, updatedAt), lastModified: updatedAt, contentType: "text/calendar; charset=utf-8", body: once(() => renderCalendarObject(resource, userZone)) };
+	return { name: resource.name, etag: etagOf(seqs, resource.id, updatedAt), lastModified: updatedAt, contentType: "text/calendar; charset=utf-8", body: once(() => (dataLimit ? applyDataLimit(renderCalendarObject(resource, userZone), resource, dataLimit, userZone) : renderCalendarObject(resource, userZone))) };
 }
 
 export function cardMember(card: CardMeta | Card, seqs: Map<string, number>): Member {
@@ -71,7 +72,8 @@ export function memberProperties(area: Area, member: Member): Property[] {
 
 export const memberResponse = (area: Area, ctx: DavContext, member: Member, wanted: DavElement | undefined) => selectProps(wanted, { href: collectionPath(area, ctx.userId) + member.name, props: memberProperties(area, member) });
 
-const privilegeSet = () => el(NS.dav, "current-user-privilege-set", PRIVILEGES.map((name) => `<D:privilege><D:${name}/></D:privilege>`).join(""));
+/** `read-free-busy` (RFC 4791 section 6.1.1) is the calendar's own: the owner may ask for the busy times of it. */
+const privilegeSet = (calendar: boolean) => el(NS.dav, "current-user-privilege-set", PRIVILEGES.map((name) => `<D:privilege><D:${name}/></D:privilege>`).join("") + (calendar ? "<D:privilege><C:read-free-busy/></D:privilege>" : ""));
 
 /** Live properties of the calendar or address book collection. The expensive ones (stored settings, sync position) are read once and only when asked for. */
 export function collectionProperties(area: Area, ctx: DavContext): Property[] {
@@ -89,7 +91,7 @@ export function collectionProperties(area: Area, ctx: DavContext): Property[] {
 		{ ns: NS.dav, name: "displayname", value: async () => el(NS.dav, "displayname", escapeXml((await settings())?.displayName || (calendar ? "Mailflare" : "Contacts"))) },
 		{ ns: NS.dav, name: "owner", value: () => el(NS.dav, "owner", href(principal)) },
 		{ ns: NS.dav, name: "current-user-principal", value: () => el(NS.dav, "current-user-principal", href(principal)) },
-		{ ns: NS.dav, name: "current-user-privilege-set", value: privilegeSet },
+		{ ns: NS.dav, name: "current-user-privilege-set", value: () => privilegeSet(calendar) },
 		{ ns: NS.dav, name: "supported-report-set", value: () => el(NS.dav, "supported-report-set", REPORTS[area].map((report) => `<D:supported-report><D:report>${report}</D:report></D:supported-report>`).join("")) },
 		{ ns: NS.dav, name: "sync-token", value: async () => el(NS.dav, "sync-token", escapeXml(await token())) },
 		{ ns: NS.cs, name: "getctag", value: async () => el(NS.cs, "getctag", escapeXml(await token())) },

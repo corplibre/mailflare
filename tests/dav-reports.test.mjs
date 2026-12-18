@@ -341,9 +341,10 @@ test("calendar-query by UID, other components and unsupported filters", async (t
 	assert.equal(missingFilter.status, 403);
 });
 
+// expand and limit-recurrence-set are served now: tests/dav-expand.test.mjs.
 test("calendar-data options this server does not do are refused, not ignored", async (t) => {
 	const { env, key } = await fixture(t);
-	for (const data of [`<C:calendar-data><C:expand start="20261101T000000Z" end="20261201T000000Z"/></C:calendar-data>`, `<C:calendar-data><C:limit-recurrence-set start="20261101T000000Z" end="20261201T000000Z"/></C:calendar-data>`, `<C:calendar-data content-type="text/x-other"/>`]) {
+	for (const data of [`<C:calendar-data content-type="text/x-other"/>`, `<C:calendar-data version="1.0"/>`]) {
 		const response = await report(env, CAL, key, `<C:calendar-multiget ${NS}><A:prop><A:getetag/>${data}</A:prop><A:href>${CAL}x.ics</A:href></C:calendar-multiget>`);
 		assert.equal(response.status, 403, data);
 		assert.match(await response.text(), /<C:supported-calendar-data\/>/);

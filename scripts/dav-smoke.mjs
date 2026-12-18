@@ -62,7 +62,7 @@ for (const [label, home] of [["calendar", calendarHome], ["address book", bookHo
 	check(`the ${label} home lists its default collection`, listing.status === 207 && /\/default\/?</.test(listingXml), listing.status);
 }
 
-async function roundTrip(label, folder, name, type, body, mustContain) {
+async function roundTrip(label, folder, name, type, body, mustContain, whileThere) {
 	console.log(`\n${label}`);
 	const path = `${folder}default/${name}`;
 	const put = await dav("PUT", path, { headers: { "Content-Type": type, "If-None-Match": "*" }, body });
@@ -71,6 +71,7 @@ async function roundTrip(label, folder, name, type, body, mustContain) {
 	check("PUT returns an ETag", !!etag);
 	const got = await dav("GET", path);
 	check("GET returns what was written", got.status === 200 && (await got.text()).includes(mustContain), got.status);
+	if (whileThere) await whileThere(path);
 	const stale = await dav("PUT", path, { headers: { "Content-Type": type, "If-Match": '"0"' }, body });
 	check("a stale If-Match is refused", stale.status === 412, stale.status);
 	const gone = await dav("DELETE", path);
@@ -81,7 +82,17 @@ async function roundTrip(label, folder, name, type, body, mustContain) {
 const stamp = Date.now();
 const event = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mailflare//dav-smoke//EN", "BEGIN:VEVENT", `UID:dav-smoke-${stamp}@mailflare`, "DTSTAMP:20260101T000000Z", "DTSTART:20300101T100000Z", "DTEND:20300101T110000Z", "SUMMARY:Mailflare sync check", "END:VEVENT", "END:VCALENDAR", ""].join("\r\n");
 const card = ["BEGIN:VCARD", "VERSION:3.0", `UID:dav-smoke-${stamp}`, "FN:Mailflare Sync Check", "N:Check;Mailflare Sync;;;", `EMAIL:sync-check-${stamp}@example.invalid`, "END:VCARD", ""].join("\r\n");
-await roundTrip("Calendar", calendarHome, `dav-smoke-${stamp}.ics`, "text/calendar; charset=utf-8", event, "Mailflare sync check");
+/** Reads only: the busy time of the test event, and the event expanded, asked the way a calendar app asks. */
+async function calendarReports() {
+	const headers = { ...PROPFIND_HEADERS, Depth: "1" };
+	const busy = await dav("REPORT", `${calendarHome}default/`, { headers, body: '<C:free-busy-query xmlns:C="urn:ietf:params:xml:ns:caldav"><C:time-range start="20300101T000000Z" end="20300102T000000Z"/></C:free-busy-query>' });
+	const busyText = (await busy.text()).replace(/\r\n[ \t]/g, "");
+	check("free-busy-query answers the event's time as busy, and nothing else of it", busy.status === 200 && /FREEBUSY;FBTYPE=BUSY:20300101T100000Z\/20300101T110000Z/.test(busyText) && !busyText.includes("Mailflare sync check"), `${busy.status}`);
+	const expanded = await dav("REPORT", `${calendarHome}default/`, { headers, body: `<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:"><D:prop><C:calendar-data><C:expand start="20300101T000000Z" end="20300102T000000Z"/></C:calendar-data></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"><C:prop-filter name="UID"><C:text-match>dav-smoke-${stamp}@mailflare</C:text-match></C:prop-filter></C:comp-filter></C:comp-filter></C:filter></C:calendar-query>` });
+	const expandedText = await expanded.text();
+	check("calendar-query with expand returns the event with UTC times", expanded.status === 207 && /DTSTART:20300101T100000Z/.test(expandedText), `${expanded.status}`);
+}
+await roundTrip("Calendar", calendarHome, `dav-smoke-${stamp}.ics`, "text/calendar; charset=utf-8", event, "Mailflare sync check", calendarReports);
 await roundTrip("Contacts", bookHome, `dav-smoke-${stamp}.vcf`, "text/vcard; charset=utf-8", card, "Mailflare Sync Check");
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nAll checks passed");

@@ -66,6 +66,7 @@ Add a CalDAV and a CardDAV account with the server address, your email and the a
 
 - **One calendar** named "Mailflare" on the device (renamable there) and **one address book**. Events appear in the Mailflare calendar, reminders, booking availability and the assistant tools.
 - **Repeats:** every repeat rule a phone creates shows correctly in Mailflare and on every device. A rule Mailflare's editor cannot express (every 2 weeks, 2nd Tuesday, yearly) shows as "Custom repeat (set in another app)": title, time, place and guests stay editable, the rule is kept. Changing one occurrence on a phone shows that occurrence moved in Mailflare.
+- **Free/busy:** a calendar app can ask the Mailflare calendar when you are busy (`free-busy-query`) and gets the busy times of your own calendar only: no titles, places or guests. Declined, cancelled and unanswered events and events marked "free" (transparent) are free time, a tentative event is shown as tentative, and a window can span at most 400 days. Apps can also ask for a repeating event expanded into its occurrences (`expand`) or limited to a window (`limit-recurrence-set`); the same questions about a colleague are answered by Mailflare's own calendar (JMAP availability).
 - **Invitations** still waiting for an answer, and declined or cancelled events, are not on the device calendar.
 - **Contacts** added on the phone with an email address appear on the Contacts page and in composer suggestions; contacts you add in Mailflare appear on the phone. Contacts collected automatically from mail are not pushed to phones.
 - Deleting an event on the phone deletes it in Mailflare, without sending cancellation mail.
@@ -82,7 +83,7 @@ The event or contact is stored exactly as the app sent it, and the app always ge
 |---|
 | Extra alarms, absolute-time alarms, alarms other than display or sound |
 | Repeat rules outside the supported set (the event shows once in Mailflare) |
-| "Free" (transparent) status: Mailflare treats every event as busy for booking |
+| "Free" (transparent) status: Mailflare treats every event as busy for booking slots (the free/busy answer above treats it as free) |
 | Categories, links, attachments, video-call details, formatted descriptions, guest roles |
 | Contact phone numbers, postal addresses, organisation, notes, birthdays, photos and groups (Mailflare shows name and email only; contacts without an email never appear) |
 
