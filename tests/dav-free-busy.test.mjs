@@ -224,7 +224,7 @@ test("free-busy-query follows the switches: calendar sync off, calendar off for 
 	assert.equal((await report(env, CAL, key, fbq(...WINDOW))).status, 404);
 });
 
-test("a free-busy-query on a calendar object resource is a 403, whether or not the resource exists; other reports on it stay a 405", async (t) => {
+test("a free-busy-query on a calendar object resource is a 403, whether or not the resource exists", async (t) => {
 	const { env, key } = await fixture(t);
 	await put(env, key, "ev", ics("ev", [], "20270105T100000Z", "20270105T110000Z"));
 	for (const depth of ["0", "1"]) {
@@ -236,9 +236,35 @@ test("a free-busy-query on a calendar object resource is a 403, whether or not t
 	}
 	// The same question about the calendar itself is still answered.
 	assert.equal((await report(env, CAL, key, fbq(...WINDOW), "0")).status, 200);
-	// Another kind of report on a resource is outside this rule.
-	const query = await report(env, `${CAL}ev.ics`, key, `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`, "0");
-	assert.equal(query.status, 405);
 	// Without a password nothing is said about it.
 	assert.equal((await call(env, "REPORT", `${CAL}ev.ics`, { body: `<?xml version="1.0"?>${fbq(...WINDOW)}`, headers: { Depth: "0", ...xml } })).status, 401);
+});
+
+test("every report on a calendar object resource is a 403; an unreadable body is told as such (400, 413, 415)", async (t) => {
+	const { env, key } = await fixture(t);
+	await put(env, key, "ev", ics("ev", [], "20270105T100000Z", "20270105T110000Z"));
+	const D = 'xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"';
+	const bodies = {
+		"calendar-query": `<C:calendar-query ${D}><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`,
+		"calendar-multiget": `<C:calendar-multiget ${D}><D:prop><D:getetag/><C:calendar-data/></D:prop><D:href>${CAL}ev.ics</D:href></C:calendar-multiget>`,
+		"sync-collection": `<D:sync-collection xmlns:D="DAV:"><D:sync-token/><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>`,
+		"unknown report": `<D:version-tree xmlns:D="DAV:"/>`,
+	};
+	for (const name of ["ev", "nope"]) {
+		for (const [kind, body] of Object.entries(bodies)) {
+			const response = await report(env, `${CAL}${name}.ics`, key, body, "0");
+			assert.equal(response.status, 403, `${kind} on ${name}`);
+			assert.doesNotMatch(await response.text(), /secret|VEVENT|multistatus/);
+		}
+	}
+	const at = `${CAL}ev.ics`;
+	// An empty body is still a 403; a body that cannot be read is not.
+	assert.equal((await call(env, "REPORT", at, { key, headers: { Depth: "0", ...xml } })).status, 403);
+	assert.equal((await call(env, "REPORT", at, { key, body: "<not-closed", headers: { Depth: "0", ...xml } })).status, 400);
+	assert.equal((await call(env, "REPORT", at, { key, body: bodies["calendar-query"], headers: { Depth: "0", "Content-Type": "application/json" } })).status, 415);
+	assert.equal((await call(env, "REPORT", at, { key, body: `<?xml version="1.0"?><C:calendar-query ${D}>${" ".repeat(2_000_000)}</C:calendar-query>`, headers: { Depth: "0", ...xml } })).status, 413);
+	// No password: nothing is said, whatever the body.
+	assert.equal((await call(env, "REPORT", at, { body: bodies["calendar-multiget"], headers: { Depth: "0", ...xml } })).status, 401);
+	// The calendar itself still answers.
+	assert.equal((await report(env, CAL, key, bodies["calendar-multiget"], "1")).status, 207);
 });
