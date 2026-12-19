@@ -108,6 +108,14 @@ export const INTERNAL_TABLES = [
 	// let an already-used undo token be replayed, and the table is rewritten by
 	// the installation that owns the tokens.
 	"message_action_undo_claims",
+	// The company directory is a read-only projection of an outside ledger (every push replaces the whole
+	// set); the ledger is the source of truth, so a backup carries nothing and a restore leaves it to the
+	// next push to repopulate.
+	"directory_entries",
+	"directory_departments",
+	"directory_state",
+	"directory_books",
+	"directory_book_entries",
 ];
 
 /**
