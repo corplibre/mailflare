@@ -21,7 +21,6 @@ const DAY_MS = 86_400_000;
 const DROPPED_IN_INSTANCE = new Set(["DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID"]);
 
 const linesOf = (component: Component): string[] => [`BEGIN:${component.name}`, ...component.props.map((property) => property.raw), ...component.children.flatMap(linesOf), `END:${component.name}`];
-const ymd = (at: Date, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at).replace(/-/g, "");
 
 type Times = { start: Date; end: Date; allDay: boolean };
 
@@ -39,15 +38,19 @@ function timesOf(event: Component, zone: string, fallback: number): Times | null
 
 const overlaps = (times: Pick<Times, "start" | "end">, limit: DataLimit) => (times.end.getTime() === times.start.getTime() ? times.start >= limit.start && times.start < limit.end : times.start < limit.end && times.end > limit.start);
 
-/** A property line made here: a date (`VALUE=DATE`) or a UTC date-time. */
-function line(name: string, value: string, allDay: boolean): ContentLine {
-	return { name, value, params: allDay ? { VALUE: "DATE" } : {}, raw: `${name}${allDay ? ";VALUE=DATE" : ""}:${value}` };
+/** A property line made here: a UTC date-time. */
+function line(name: string, at: Date): ContentLine {
+	const value = formatIcsUtc(at);
+	return { name, value, params: {}, raw: `${name}:${value}` };
 }
 
-/** One occurrence as a VEVENT of its own: the series' properties without the rule, with its times in UTC (a date for an all-day event). */
-function instance(source: Component, times: Times, recurrenceId: Date | null, zone: string): Component {
-	const prop = (name: string, at: Date) => line(name, times.allDay ? ymd(at, zone) : formatIcsUtc(at), times.allDay);
-	return { name: "VEVENT", children: [], props: [prop("DTSTART", times.start), prop("DTEND", times.end), ...(recurrenceId ? [prop("RECURRENCE-ID", recurrenceId)] : []), ...source.props.filter((property) => !DROPPED_IN_INSTANCE.has(property.name))] };
+/**
+ * One occurrence as a VEVENT of its own: the series' properties without the rule, with its times in UTC. An all-day event is
+ * converted too (RFC 4791 section 9.6.5): the instants are its dates' midnights in the event's zone, so the user's day stays
+ * the user's day (Berlin 2027-01-06 is 20270105T230000Z to 20270106T230000Z).
+ */
+function instance(source: Component, times: Times, recurrenceId: Date | null): Component {
+	return { name: "VEVENT", children: [], props: [line("DTSTART", times.start), line("DTEND", times.end), ...(recurrenceId ? [line("RECURRENCE-ID", recurrenceId)] : []), ...source.props.filter((property) => !DROPPED_IN_INSTANCE.has(property.name))] };
 }
 
 /**
@@ -89,12 +92,12 @@ export function applyDataLimit(body: string, resource: CalendarResource, limit: 
 			if (moved.has(at.getTime())) continue;
 			const times = { start: at, end: new Date(resource.master.allDay ? addZonedDays(at, Math.max(1, Math.round(length / DAY_MS)), zone).getTime() : at.getTime() + length), allDay: resource.master.allDay };
 			// A single event is returned as itself; an occurrence of a series carries the instant it stands for.
-			if (overlaps(times, limit)) out.push(instance(series, times, resource.master.repeat === "none" ? null : at, zone));
+			if (overlaps(times, limit)) out.push(instance(series, times, resource.master.repeat === "none" ? null : at));
 		}
 	}
 	for (const [id, event] of moved) {
 		const times = timesOf(event, zone, length);
-		if (times && overlaps(times, limit)) out.push(instance(event, times, new Date(id), zone));
+		if (times && overlaps(times, limit)) out.push(instance(event, times, new Date(id)));
 	}
 	out.sort((a, b) => (firstProp(a, "DTSTART")!.value < firstProp(b, "DTSTART")!.value ? -1 : 1));
 	return joinIcsLines(["BEGIN:VCALENDAR", ...header, ...out.flatMap(linesOf), "END:VCALENDAR"]);

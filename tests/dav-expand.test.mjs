@@ -144,7 +144,7 @@ test("expand answers the same ETag as a plain query and leaves the stored object
 	assert.match(plain.replace(/&lt;/g, "<"), /RRULE:FREQ=DAILY;COUNT=6/);
 });
 
-test("expand returns a single event as itself in UTC, an all-day event as dates, and a native series from its rows", async (t) => {
+test("expand returns a single event as itself in UTC, an all-day event as the instants of its days, and a native series from its rows", async (t) => {
 	const { env, key, sql } = await fixture(t);
 	await put(env, key, "one", ics("one", [], ";TZID=Asia/Tokyo:20270105T100000", ";TZID=Asia/Tokyo:20270105T110000"));
 	await put(env, key, "day", ics("day", [], ";VALUE=DATE:20270106", ";VALUE=DATE:20270107"));
@@ -157,9 +157,10 @@ test("expand returns a single event as itself in UTC, an all-day event as dates,
 	assert.equal(prop(one, "DTEND"), "DTEND:20270105T020000Z");
 	assert.equal(prop(one, "RECURRENCE-ID"), undefined);
 	const [day] = by("day");
-	// The all-day event is the user's day (Europe/Berlin): the dates stay dates.
-	assert.equal(prop(day, "DTSTART"), "DTSTART;VALUE=DATE:20270106");
-	assert.equal(prop(day, "DTEND"), "DTEND;VALUE=DATE:20270107");
+	// The all-day event is the user's day (Europe/Berlin), returned as UTC date-times (RFC 4791 9.6.5), not as dates.
+	assert.equal(prop(day, "DTSTART"), "DTSTART:20270105T230000Z");
+	assert.equal(prop(day, "DTEND"), "DTEND:20270106T230000Z");
+	assert.ok(!text.includes("VALUE=DATE"), "no date value is left in an expanded answer");
 	const weekly = events.filter((e) => prop(e, "UID") === "UID:weekly@mailflare");
 	assert.deepEqual(weekly.map((e) => prop(e, "DTSTART")), ["DTSTART:20270104T080000Z", "DTSTART:20270118T080000Z"]);
 	assert.deepEqual(weekly.map((e) => prop(e, "RECURRENCE-ID")), ["RECURRENCE-ID:20270104T080000Z", "RECURRENCE-ID:20270118T080000Z"]);
@@ -200,4 +201,15 @@ test("a malformed or oversized expand is refused before anything is read; other 
 	const other = await report(env, CAL, key, calendarQuery(`<C:calendar-data content-type="application/json"/>`));
 	assert.equal(other.status, 403);
 	assert.match(await other.text(), /supported-calendar-data/);
+});
+
+test("expand of an all-day series gives each day as UTC instants with the day's own RECURRENCE-ID", async (t) => {
+	const { env, key } = await fixture(t);
+	await put(env, key, "days", ics("days", ["RRULE:FREQ=DAILY;COUNT=3"], ";VALUE=DATE:20270111", ";VALUE=DATE:20270112"));
+	const events = vevents(await (await report(env, CAL, key, calendarQuery(expand("20270110T000000Z", "20270114T000000Z"), uidIs("days")))).text());
+	// Berlin (UTC+1) midnights.
+	assert.deepEqual(events.map((e) => prop(e, "DTSTART")), ["DTSTART:20270110T230000Z", "DTSTART:20270111T230000Z", "DTSTART:20270112T230000Z"]);
+	assert.deepEqual(events.map((e) => prop(e, "DTEND")), ["DTEND:20270111T230000Z", "DTEND:20270112T230000Z", "DTEND:20270113T230000Z"]);
+	assert.deepEqual(events.map((e) => prop(e, "RECURRENCE-ID")), ["RECURRENCE-ID:20270110T230000Z", "RECURRENCE-ID:20270111T230000Z", "RECURRENCE-ID:20270112T230000Z"]);
+	assert.ok(events.every((e) => !prop(e, "RRULE")));
 });
