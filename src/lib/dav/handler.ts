@@ -235,6 +235,14 @@ async function route(request: Request, env: CloudflareEnv): Promise<Response | n
 		return handleReport(target.area, ctx, root);
 	}
 
+	// RFC 4791 section 7.10: a free-busy-query can only run against a collection; against a calendar object resource it fails with 403.
+	// Every name under a calendar answers alike, whether or not such a resource exists. Other reports on a resource stay a 405.
+	if (request.method === "REPORT" && target.kind === "resource" && target.area === "calendars") {
+		const root = await readXmlBody(request);
+		if (root instanceof Response) return root;
+		if (root?.ns === NS.caldav && root.name === "free-busy-query") return text(403, "A free-busy-query runs against a calendar, not an event");
+	}
+
 	if (request.method === "PUT" || request.method === "DELETE") {
 		if (target.kind === "collection" && request.method === "DELETE") return text(403, "A collection cannot be deleted");
 		if (target.kind !== "resource") return text(405, "Method not allowed", { Allow: ALLOW });
