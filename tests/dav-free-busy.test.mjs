@@ -223,3 +223,22 @@ test("free-busy-query follows the switches: calendar sync off, calendar off for 
 	clearDavEnabledCache();
 	assert.equal((await report(env, CAL, key, fbq(...WINDOW))).status, 404);
 });
+
+test("a free-busy-query on a calendar object resource is a 403, whether or not the resource exists; other reports on it stay a 405", async (t) => {
+	const { env, key } = await fixture(t);
+	await put(env, key, "ev", ics("ev", [], "20270105T100000Z", "20270105T110000Z"));
+	for (const depth of ["0", "1"]) {
+		for (const name of ["ev", "nope"]) {
+			const response = await report(env, `${CAL}${name}.ics`, key, fbq(...WINDOW), depth);
+			assert.equal(response.status, 403, `${name} depth ${depth}`);
+			assert.doesNotMatch(await response.text(), /VFREEBUSY|FREEBUSY|secret/);
+		}
+	}
+	// The same question about the calendar itself is still answered.
+	assert.equal((await report(env, CAL, key, fbq(...WINDOW), "0")).status, 200);
+	// Another kind of report on a resource is outside this rule.
+	const query = await report(env, `${CAL}ev.ics`, key, `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`, "0");
+	assert.equal(query.status, 405);
+	// Without a password nothing is said about it.
+	assert.equal((await call(env, "REPORT", `${CAL}ev.ics`, { body: `<?xml version="1.0"?>${fbq(...WINDOW)}`, headers: { Depth: "0", ...xml } })).status, 401);
+});
