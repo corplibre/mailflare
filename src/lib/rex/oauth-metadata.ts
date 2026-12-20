@@ -4,7 +4,7 @@
  * what the app cannot know on its own, as non-standard `rex_native_*` members:
  *   rex_native_client_id     the IdP application registered for the native app (an IdP numbers its own clients)
  *   rex_native_redirect_uri  the redirect URI registered for it
- *   rex_native_resource      the API resource (= OIDC_JMAP_AUDIENCE) the app asks for, so access tokens are JWTs
+ *   rex_native_resource      the API resource the app asks for, so access tokens are JWTs (only when OIDC_NATIVE_RESOURCE is set)
  * It answers only when OIDC_ISSUER and OIDC_NATIVE_CLIENT_ID are both set, so shipping this changes nothing until
  * an operator turns it on. Everything in it is public information.
  */
@@ -13,14 +13,11 @@ export type OAuthMetadataEnv = {
 	OIDC_NATIVE_CLIENT_ID?: string;
 	OIDC_NATIVE_REDIRECT_URI?: string;
 	OIDC_NATIVE_RESOURCE?: string;
-	OIDC_JMAP_AUDIENCE?: string;
 };
 
 const DEFAULT_REDIRECT_URI = "bulwarkmobile://auth/callback";
 const CACHE_MS = 10 * 60 * 1000;
 const cache = new Map<string, { at: number; doc: Record<string, unknown> | null }>();
-
-const first = (value: string | undefined) => (value ?? "").split(/[\s,]+/).find(Boolean) ?? "";
 
 /** The IdP's own discovery document, or null when it cannot be read (the caller falls back to the usual layout). */
 async function issuerDocument(issuer: string, fetcher: typeof fetch): Promise<Record<string, unknown> | null> {
@@ -50,7 +47,10 @@ export async function oauthMetadata(env: OAuthMetadataEnv, fetcher: typeof fetch
 	if (!issuer || !clientId) return null;
 	const doc = await issuerDocument(issuer, fetcher);
 	const pick = (key: string, fallback: string) => (typeof doc?.[key] === "string" ? (doc[key] as string) : fallback);
-	const resource = env.OIDC_NATIVE_RESOURCE?.trim() || first(env.OIDC_JMAP_AUDIENCE);
+	// Named only when an operator sets it: without a resource the IdP issues opaque tokens, which the server
+	// checks at the issuer's /me (OIDC_ALLOW_OPAQUE), the same way it takes the portal's. With one, tokens are JWTs
+	// checked for audience (OIDC_JMAP_AUDIENCE) and client (OIDC_ALLOWED_CLIENTS).
+	const resource = env.OIDC_NATIVE_RESOURCE?.trim();
 	return {
 		issuer,
 		authorization_endpoint: pick("authorization_endpoint", `${issuer}/auth`),

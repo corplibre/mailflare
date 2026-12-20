@@ -19,14 +19,14 @@ test("answers nothing until the issuer and the native client are both set", asyn
 
 test("names the IdP's endpoints and the native client, redirect and resource", async () => {
 	clearOAuthMetadataCache();
-	const doc = await oauthMetadata({ OIDC_ISSUER: `${ISSUER}/`, OIDC_NATIVE_CLIENT_ID: "native1", OIDC_JMAP_AUDIENCE: "https://x.example/jmap, other" }, reachable);
+	const doc = await oauthMetadata({ OIDC_ISSUER: `${ISSUER}/`, OIDC_NATIVE_CLIENT_ID: "native1", OIDC_JMAP_AUDIENCE: "https://x.example/jmap" }, reachable);
 	assert.equal(doc.issuer, ISSUER);
 	assert.equal(doc.authorization_endpoint, `${ISSUER}/auth`);
 	assert.equal(doc.token_endpoint, `${ISSUER}/token`);
 	assert.deepEqual(doc.code_challenge_methods_supported, ["S256"]);
 	assert.equal(doc.rex_native_client_id, "native1");
 	assert.equal(doc.rex_native_redirect_uri, "bulwarkmobile://auth/callback");
-	assert.equal(doc.rex_native_resource, "https://x.example/jmap");
+	assert.equal("rex_native_resource" in doc, false, "no resource is announced unless OIDC_NATIVE_RESOURCE is set");
 });
 
 test("an explicit redirect URI and resource win; an unreachable IdP falls back to the usual layout", async () => {
