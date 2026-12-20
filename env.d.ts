@@ -87,6 +87,10 @@ interface CloudflareEnv {
 	OIDC_CLIENT_ID?: string;
 	OIDC_CLIENT_SECRET?: string;
 	OIDC_ORGANIZATION?: string;
+	/** The native mail app's IdP client (public), its redirect URI and API resource; served by /.well-known/oauth-authorization-server (src/lib/rex/oauth-metadata.ts). */
+	OIDC_NATIVE_CLIENT_ID?: string;
+	OIDC_NATIVE_REDIRECT_URI?: string;
+	OIDC_NATIVE_RESOURCE?: string;
 	GITHUB_UPDATE_TOKEN?: string;
 	GITHUB_UPDATE_REF?: string;
 	GITHUB_UPDATE_REPO?: string;
