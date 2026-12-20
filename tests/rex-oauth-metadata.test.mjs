@@ -25,7 +25,7 @@ test("names the IdP's endpoints and the native client, redirect and resource", a
 	assert.equal(doc.token_endpoint, `${ISSUER}/token`);
 	assert.deepEqual(doc.code_challenge_methods_supported, ["S256"]);
 	assert.equal(doc.rex_native_client_id, "native1");
-	assert.equal(doc.rex_native_redirect_uri, "info.re_x.libre.mail:/auth/callback");
+	assert.equal(doc.rex_native_redirect_uri, "bulwarkmobile://auth/callback");
 	assert.equal(doc.rex_native_resource, "https://x.example/jmap");
 });
 

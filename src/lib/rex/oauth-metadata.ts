@@ -16,7 +16,7 @@ export type OAuthMetadataEnv = {
 	OIDC_JMAP_AUDIENCE?: string;
 };
 
-const DEFAULT_REDIRECT_URI = "info.re_x.libre.mail:/auth/callback";
+const DEFAULT_REDIRECT_URI = "bulwarkmobile://auth/callback";
 const CACHE_MS = 10 * 60 * 1000;
 const cache = new Map<string, { at: number; doc: Record<string, unknown> | null }>();
 
