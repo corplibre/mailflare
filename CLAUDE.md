@@ -9,28 +9,28 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-npm run dev                    # Vite + vinext in local workerd
-npm run lint                   # vp lint (Oxlint, lint.config.ts)
-npm run build                  # vinext build, including the complete Worker
+pnpm run dev                    # Vite + vinext in local workerd
+pnpm run lint                   # vp lint (Oxlint, lint.config.ts)
+pnpm run build                  # vinext build, including the complete Worker
 
-npm run db:generate            # drizzle-kit generate (SQLite) from src/db/schema/index.ts
-npm run db:generate:pg         # same schema, PostgreSQL -> drizzle/migrations-pg
-npm run db:generate:mysql      # same schema, MySQL -> drizzle/migrations-mysql
-npm run db:smoke -- <DATABASE_URL> [driver]   # exercises migrations + query shapes on any database (MAILFLARE_DB_DIALECT must match)
-npm run db:migrate:local       # wrangler d1 migrations apply DB --local
-npm run db:migrate:remote      # --remote (needs a concrete database_id in wrangler.jsonc)
-npm run db:seed                # POST /api/seed against localhost:3000
+pnpm run db:generate            # drizzle-kit generate (SQLite) from src/db/schema/index.ts
+pnpm run db:generate:pg         # same schema, PostgreSQL -> drizzle/migrations-pg
+pnpm run db:generate:mysql      # same schema, MySQL -> drizzle/migrations-mysql
+pnpm run db:smoke <DATABASE_URL> [driver]   # exercises migrations + query shapes on any database (MAILFLARE_DB_DIALECT must match)
+pnpm run db:migrate:local       # wrangler d1 migrations apply DB --local
+pnpm run db:migrate:remote      # --remote (needs a concrete database_id in wrangler.jsonc)
+pnpm run db:seed                # POST /api/seed against localhost:3000
 
-npm run deploy                 # vinext build + wrangler deploy; migrate later from Admin settings
-npm run preview                # build and preview the vinext Worker locally
-npm run cf-typegen             # regenerate cloudflare-env.d.ts from wrangler.jsonc
+pnpm run deploy                 # vinext build + wrangler deploy; migrate later from Admin settings
+pnpm run preview                # build and preview the vinext Worker locally
+pnpm run cf-typegen             # regenerate cloudflare-env.d.ts from wrangler.jsonc
 ```
 
-There is no test script in `package.json`; the checks under `tests/` are `node:test` files run with `node --test tests/*.test.mjs` (pass the glob — on Node 24 a bare `tests/` is read as a module path). They must not need Workers bindings, so anything that reaches D1 or R2 belongs in a script under `scripts/` run against `npm run dev` instead.
+There is no test script in `package.json`; the checks under `tests/` are `node:test` files run with `node --test tests/*.test.mjs` (pass the glob — on Node 24 a bare `tests/` is read as a module path). They must not need Workers bindings, so anything that reaches D1 or R2 belongs in a script under `scripts/` run against `pnpm run dev` instead.
 
-`next.config.ts` sets `typescript.ignoreBuildErrors: true` and `tsconfig.json` sets `noImplicitAny: false`, so the build will not catch type errors. Run `npx tsc --noEmit` if you want real type checking.
+`next.config.ts` sets `typescript.ignoreBuildErrors: true` and `tsconfig.json` sets `noImplicitAny: false`, so the build will not catch type errors. Run `pnpm exec tsc --noEmit` if you want real type checking.
 
-`npm run deploy` builds with vinext and uploads with Wrangler. The Cloudflare Vite plugin generates `dist/server/wrangler.json` and redirects Wrangler to it, preserving the custom `worker.ts` entrypoint.
+`pnpm run deploy` builds with vinext and uploads with Wrangler. The Cloudflare Vite plugin generates `dist/server/wrangler.json` and redirects Wrangler to it, preserving the custom `worker.ts` entrypoint.
 
 ## Architecture
 
@@ -116,7 +116,7 @@ A domain recorded with the `manual` zone is skipped by every Cloudflare call, wh
 
 Schema lives in one file: `src/db/schema/index.ts` (about 60 tables). Each dialect has its own migration directory and bundle: `drizzle/migrations/` (SQLite, full history, ledger `d1_migrations`), `drizzle/migrations-pg/` and `drizzle/migrations-mysql/` (a generated `0000_baseline` plus the hand-written `0001_triggers_and_seeds`, ledger `mailflare_migrations`). **A schema change needs a migration in all three**, plus its trigger/seed twin when it touches `messages`, `folders`, `mailboxes` or `mailbox_aliases`; `tests/database-dialects.test.mjs` fails when the dialects diverge or a bundle is stale. Note that `drizzle-kit generate` currently prompts interactively about a snapshot rename conflict for SQLite, so recent SQLite migrations were hand-written to match the generated style.
 
-`npm run db:bundle` packages the SQL files for the Worker (`src/lib/migrations/bundle.json`, `bundle-postgres.json`, `bundle-mysql.json`). `/api/setup/prepare`, the admin migration endpoint and (self-hosted, non-SQLite) server start use the shared runner in `src/lib/migrations/service.ts`. PostgreSQL and MySQL bundles split only on `--> statement-breakpoint`, because function and trigger bodies contain semicolons. Build, deploy, preview, and development scripts generate the bundle before loading application code.
+`pnpm run db:bundle` packages the SQL files for the Worker (`src/lib/migrations/bundle.json`, `bundle-postgres.json`, `bundle-mysql.json`). `/api/setup/prepare`, the admin migration endpoint and (self-hosted, non-SQLite) server start use the shared runner in `src/lib/migrations/service.ts`. PostgreSQL and MySQL bundles split only on `--> statement-breakpoint`, because function and trigger bodies contain semicolons. Build, deploy, preview, and development scripts generate the bundle before loading application code.
 
 The setup path only ever initializes an empty database — it refuses to touch one that already has tables.
 
@@ -126,13 +126,13 @@ Every blob (raw MIME, attachments, Drive, avatars, branding icon, JMAP uploads, 
 
 ### Vercel is a third runtime
 
-`MAILFLARE_RUNTIME=vercel` (set by `next.config.ts` when `VERCEL` is set; build with `npm run build:vercel`) aliases `cloudflare:workers` to `server/runtime/cloudflare-workers-vercel.ts`, which assembles the env lazily (`vercel-env.ts`) and throws, listing what is missing, without a hosted `DATABASE_URL` (or the Turso integration's `TURSO_DATABASE_URL`), storage (S3/B2, or a Vercel Blob store through `vercel-blob.ts`, the only `@vercel/blob` importer; the env sets `BUCKET` and `UPLOAD_PRESIGNER` when no bucket is configured) and `CRON_SECRET`. There is no server entrypoint, so what `worker.ts` / `server/index.ts` do outside Next lives elsewhere: queues use Vercel Queues (`vercel-queues.ts`, the only `@vercel/queue` importer; one topic, consumed by `/api/queues`, private through the trigger in `vercel.json`) or, when `QSTASH_*` is set, QStash and `/api/internal/queue/[name]` (signed; retries are re-published with `attempt + 1`); `vercel-queue-consumer.ts` must dispatch the same message kinds as `worker.ts`. Rate limits count in a self-created `vercel_rate_limits` table (no migration), or Upstash Redis when set. Cron is `/api/internal/cron/[schedule]`, run every five minutes by a delayed `tick` message, DAV (PROPFIND/REPORT) is `server/runtime/vercel-dav-page.ts`, mounted as a Pages Router route that `scripts/build-vercel.mjs` writes for the Vercel build only (never commit `src/pages`: it breaks `tsc` and adds a second router to the other builds), reached by rewrites, the `mta-sts.*` guard is a host rewrite, realtime is polling. Request bodies over 4 MB go through object storage (`src/lib/uploads/`): a browser upload route must call `resolveUploadedRequest` after authenticating, and its client `prepareUpload`. Upload origins must also be in `connect-src` (`uploadSources` in `next.config.ts`). All of it is inert on the other runtimes. Check code that branches on the runtime with `isOffWorkers` / `isVercelRuntime` (`src/lib/runtime.ts`), not just `isNodeRuntime`. Recurring jobs for every runtime are listed in `src/lib/scheduled/jobs.ts`; add new ones there. User docs: `docs/deploy-vercel.md`.
+`MAILFLARE_RUNTIME=vercel` (set by `next.config.ts` when `VERCEL` is set; build with `pnpm run build:vercel`) aliases `cloudflare:workers` to `server/runtime/cloudflare-workers-vercel.ts`, which assembles the env lazily (`vercel-env.ts`) and throws, listing what is missing, without a hosted `DATABASE_URL` (or the Turso integration's `TURSO_DATABASE_URL`), storage (S3/B2, or a Vercel Blob store through `vercel-blob.ts`, the only `@vercel/blob` importer; the env sets `BUCKET` and `UPLOAD_PRESIGNER` when no bucket is configured) and `CRON_SECRET`. There is no server entrypoint, so what `worker.ts` / `server/index.ts` do outside Next lives elsewhere: queues use Vercel Queues (`vercel-queues.ts`, the only `@vercel/queue` importer; one topic, consumed by `/api/queues`, private through the trigger in `vercel.json`) or, when `QSTASH_*` is set, QStash and `/api/internal/queue/[name]` (signed; retries are re-published with `attempt + 1`); `vercel-queue-consumer.ts` must dispatch the same message kinds as `worker.ts`. Rate limits count in a self-created `vercel_rate_limits` table (no migration), or Upstash Redis when set. Cron is `/api/internal/cron/[schedule]`, run every five minutes by a delayed `tick` message, DAV (PROPFIND/REPORT) is `server/runtime/vercel-dav-page.ts`, mounted as a Pages Router route that `scripts/build-vercel.mjs` writes for the Vercel build only (never commit `src/pages`: it breaks `tsc` and adds a second router to the other builds), reached by rewrites, the `mta-sts.*` guard is a host rewrite, realtime is polling. Request bodies over 4 MB go through object storage (`src/lib/uploads/`): a browser upload route must call `resolveUploadedRequest` after authenticating, and its client `prepareUpload`. Upload origins must also be in `connect-src` (`uploadSources` in `next.config.ts`). All of it is inert on the other runtimes. Check code that branches on the runtime with `isOffWorkers` / `isVercelRuntime` (`src/lib/runtime.ts`), not just `isNodeRuntime`. Recurring jobs for every runtime are listed in `src/lib/scheduled/jobs.ts`; add new ones there. User docs: `docs/deploy-vercel.md`.
 
 ### Two runtimes, one code path
 
 The Node build aliases `cloudflare:workers` to `server/runtime/cloudflare-workers.ts`, allowing the shared helper to use its existing `getNodeEnv()` fallback. That alias only applies when `MAILFLARE_RUNTIME=node`; vinext uses the native Workers module. Next outputs to `.next-node` so its generated types do not collide with vinext's `.next/types`.
 
-The app reaches every platform service through `getEnv()` (`src/lib/cloudflare.ts`). On Workers that is the native `cloudflare:workers` env. In the self-hosted runtime, `server/index.ts` builds an object with the same shape (`server/runtime/env.ts`: a D1-compatible wrapper over better-sqlite3, an R2-compatible file bucket, `EMAIL` over nodemailer or the Cloudflare Sending REST API, in-process queues, a WebSocket hub standing in for the Durable Object, a fixed-window rate limiter) and publishes it as `globalThis.__mailflareNodeEnv` before Next starts; `getNodeEnv()` in `src/lib/runtime.ts` returns it. Application code must not care which one it got. The few places that must differ check `isNodeRuntime(env)`: setup requirement checks, the self-update button, and domain provisioning, which without Cloudflare credentials records the zone as `"manual"` (`src/lib/domains/provision.ts`) so every Cloudflare call is a no-op and the DNS page lists records to set by hand. Inbound mail off Workers goes through `intakeIncomingMail` (`src/lib/email/intake.ts`) from either the SMTP listener (`server/runtime/smtp.ts`) or the signed `/api/inbound` webhook the relay Worker in `deploy/cloudflare-email-relay` calls. `npm run build:node` builds Next in Node mode and bundles the server with esbuild to `dist/server.mjs`; the Dockerfile runs that. Migrations are applied from `drizzle/migrations` at start (`server/runtime/migrate.ts`), so the bootstrap schema in `src/lib/setup/migration.ts` is not used there.
+The app reaches every platform service through `getEnv()` (`src/lib/cloudflare.ts`). On Workers that is the native `cloudflare:workers` env. In the self-hosted runtime, `server/index.ts` builds an object with the same shape (`server/runtime/env.ts`: a D1-compatible wrapper over better-sqlite3, an R2-compatible file bucket, `EMAIL` over nodemailer or the Cloudflare Sending REST API, in-process queues, a WebSocket hub standing in for the Durable Object, a fixed-window rate limiter) and publishes it as `globalThis.__mailflareNodeEnv` before Next starts; `getNodeEnv()` in `src/lib/runtime.ts` returns it. Application code must not care which one it got. The few places that must differ check `isNodeRuntime(env)`: setup requirement checks, the self-update button, and domain provisioning, which without Cloudflare credentials records the zone as `"manual"` (`src/lib/domains/provision.ts`) so every Cloudflare call is a no-op and the DNS page lists records to set by hand. Inbound mail off Workers goes through `intakeIncomingMail` (`src/lib/email/intake.ts`) from either the SMTP listener (`server/runtime/smtp.ts`) or the signed `/api/inbound` webhook the relay Worker in `deploy/cloudflare-email-relay` calls. `pnpm run build:node` builds Next in Node mode and bundles the server with esbuild to `dist/server.mjs`; the Dockerfile runs that. Migrations are applied from `drizzle/migrations` at start (`server/runtime/migrate.ts`), so the bootstrap schema in `src/lib/setup/migration.ts` is not used there.
 
 ### JMAP lives in `src/lib/jmap/`
 

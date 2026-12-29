@@ -115,7 +115,7 @@ Give `CF_TOKEN` DNS and Email Routing edit access, and adding a domain configure
 
 Browsers need HTTPS for push (localhost is the exception).
 
-1. From a source checkout, run `npm run push:keys` once.
+1. From a source checkout, run `pnpm run push:keys` once.
 2. Set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (a `mailto:` address or your HTTPS URL). Keep the private key secret.
 3. Users turn on push under **Settings → Inbox → Notifications**.
 
@@ -216,8 +216,8 @@ Migrations run at startup. If one fails, the container exits; see the logs. To r
 Needs Node.js 22.
 
 ```bash
-npm ci
-npm run build:node
+pnpm install --frozen-lockfile
+pnpm run build:node
 MAILFLARE_RUNTIME=node NODE_ENV=production DATA_DIR=./data node dist/server.mjs
 ```
 

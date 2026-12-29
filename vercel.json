@@ -1,8 +1,8 @@
 {
 	"$schema": "https://openapi.vercel.sh/vercel.json",
 	"framework": "nextjs",
-	"installCommand": "npm ci",
-	"buildCommand": "npm run build:vercel",
+	"installCommand": "pnpm install --frozen-lockfile",
+	"buildCommand": "pnpm run build:vercel",
 	"functions": {
 		"src/app/api/queues/route.ts": {
 			"experimentalTriggers": [{ "type": "queue/v2beta", "topic": "mailflare", "retryAfterSeconds": 60 }]

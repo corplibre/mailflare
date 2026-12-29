@@ -118,7 +118,7 @@ Install Mailflare for me from https://github.com/hieunc229/mailflare on my Cloud
 3. Keep the Worker name exactly "mailflare". Create or reuse the D1 database
    "mailflare", the R2 bucket "mailflare-raw", and the queues "mailflare-inbound",
    "mailflare-outbound" and "mailflare-agent".
-4. Install dependencies, run `npm run deploy`, and set CF_TOKEN as a Worker secret.
+4. Install dependencies, run `pnpm run deploy`, and set CF_TOKEN as a Worker secret.
    Do not run remote database migrations yourself. The /setup page does that.
 5. Give me the app URL and anything I still need to do. I will open /setup, create
    the admin account and connect my domain.
@@ -130,19 +130,19 @@ Token permissions: [deployment guide](docs/deploy-cloudflare.md#deploy-with-an-a
 
 ```bash
 cp .dev.vars.example .dev.vars
-npm install
-npm run db:migrate:local
-npm run dev
+pnpm install
+pnpm run db:migrate:local
+pnpm run dev
 ```
 
 Add your Cloudflare credentials to `.dev.vars`, then open [localhost:3000](http://localhost:3000).
 
 | Command | What it does |
 | --- | --- |
-| `npm run db:seed` | Load sample data (the app must be running) |
-| `npm run build` | Build the Worker |
-| `npm run deploy` | Build and deploy |
-| `npm run lint` | Lint |
+| `pnpm run db:seed` | Load sample data (the app must be running) |
+| `pnpm run build` | Build the Worker |
+| `pnpm run deploy` | Build and deploy |
+| `pnpm run lint` | Lint |
 
 A schema change needs a migration for each database type. See [migrations](docs/databases.md#migrations).
 
