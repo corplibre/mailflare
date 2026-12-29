@@ -24,10 +24,10 @@ delete config.ai;
 for (const binding of config.send_email ?? []) delete binding.remote;
 writeFileSync(built, JSON.stringify(config));
 
-const migrated = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "DB", "--local", "-c", "wrangler.jsonc", "--persist-to", state], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "1" } });
+const migrated = spawnSync("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "DB", "--local", "-c", "wrangler.jsonc", "--persist-to", state], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: "1" } });
 assert.equal(migrated.status, 0, migrated.stderr);
 
-const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", "MAILFLARE_TENANT:forged"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn("pnpm", ["exec", "wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", "MAILFLARE_TENANT:forged"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (chunk) => { log += chunk; });
 server.stderr.on("data", (chunk) => { log += chunk; });
@@ -71,7 +71,7 @@ try {
 	console.log("ok   the second account signs in and sees only its own mailbox");
 
 	// Without DNS the domain stays pending, and mail for a pending domain is refused.
-	const activated = spawnSync("npx", ["wrangler", "d1", "execute", "DB", "--local", "-c", "wrangler.jsonc", "--persist-to", state, "--command", "UPDATE domains SET status = 'active', sending_provider = 'cloudflare', sending_enabled = 1"], { encoding: "utf8" });
+	const activated = spawnSync("pnpm", ["exec", "wrangler", "d1", "execute", "DB", "--local", "-c", "wrangler.jsonc", "--persist-to", state, "--command", "UPDATE domains SET status = 'active', sending_provider = 'cloudflare', sending_enabled = 1"], { encoding: "utf8" });
 	assert.equal(activated.status, 0, activated.stderr);
 	const inbound = (to, subject) => fetch(`${origin}/cdn-cgi/handler/email?from=${encodeURIComponent("outside@example.net")}&to=${encodeURIComponent(to)}`, { method: "POST", body: `From: outside@example.net\r\nTo: ${to}\r\nSubject: ${subject}\r\nMessage-ID: <${subject}@example.net>\r\nDate: ${new Date().toUTCString()}\r\n\r\nhello\r\n` });
 	await inbound("second@single.test", "for-second");

@@ -93,7 +93,7 @@ exactly mailflare. In the selected account, create or reuse the D1 database
 mailflare, R2 bucket mailflare-raw, and Queues mailflare-inbound,
 mailflare-outbound, and mailflare-agent. Set the D1 database_id in the local
 Wrangler config without committing that account-specific ID. Install dependencies,
-run npm run deploy, and set the runtime CF_TOKEN as a Worker secret. Do not run
+run pnpm run deploy, and set the runtime CF_TOKEN as a Worker secret. Do not run
 remote D1 migrations manually; the /setup flow initializes the database.
 
 Give me the deployed URL and any remaining Cloudflare account actions. I will
@@ -105,8 +105,8 @@ open /setup, create the first admin account, and connect my domain there.
 Configure the Cloudflare bindings in `wrangler.jsonc`, then run:
 
 ```bash
-npm install
-npm run deploy
+pnpm install
+pnpm run deploy
 ```
 
 This builds the whole Worker and uploads it with Wrangler. It does not change the database. Deploy the whole Worker: `worker.ts` also handles inbound email, queues, scheduled backups and real-time updates.
@@ -114,7 +114,7 @@ This builds the whole Worker and uploads it with Wrangler. It does not change th
 To apply pending migrations by hand (recovery only):
 
 ```bash
-npm run db:migrate:remote
+pnpm run db:migrate:remote
 ```
 
 This needs your account's `database_id` in your local `wrangler.jsonc`. **Do not commit that ID** to a reusable repository.
@@ -123,7 +123,7 @@ This needs your account's `database_id` in your local `wrangler.jsonc`. **Do not
 
 Push sends new-mail notifications while the browser is closed.
 
-1. Run `npm run push:keys` once.
+1. Run `pnpm run push:keys` once.
 2. Store `VAPID_PRIVATE_KEY` as a Worker secret.
 3. Set `VAPID_PUBLIC_KEY` and `VAPID_SUBJECT` as Worker variables. The subject is a `mailto:` address or your public HTTPS URL.
 
@@ -133,11 +133,11 @@ Keep the same keys across deployments, or existing browser subscriptions stop wo
 
 Mailflare exports database records as JSON into the storage bucket. Choose the schedule under **Admin → Backups**. A cron trigger runs daily at 02:00 UTC. You can also start a backup there by hand.
 
-- Redeploy with `npm run deploy` when the cron trigger is added or changed.
+- Redeploy with `pnpm run deploy` when the cron trigger is added or changed.
 - Upgrading an old installation? After the cron trigger works, you can remove the old Workflow. This deletes its run history, not your backup files or backup list.
 
   ```bash
-  npx wrangler workflows delete mailflare-database-backup
+  pnpm exec wrangler workflows delete mailflare-database-backup
   ```
 
 ## Email assistant and MCP

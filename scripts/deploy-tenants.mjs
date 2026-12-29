@@ -10,7 +10,7 @@ if (!git("branch", "--remotes", "--contains", "HEAD")) throw new Error("Push thi
 
 const env = { ...process.env, MAILFLARE_WRANGLER_CONFIG: "wrangler.tenant.jsonc" };
 // The control database is upgraded first: the new code reads tables the old one did not have.
-for (const [command, args] of [["npm", ["run", "build"]], ["npx", ["wrangler", "d1", "migrations", "apply", "CONTROL", "--remote", "-c", "wrangler.tenant.jsonc"]], ["npx", ["wrangler", "deploy"]]]) {
+for (const [command, args] of [["pnpm", ["run", "build"]], ["pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "CONTROL", "--remote", "-c", "wrangler.tenant.jsonc"]], ["pnpm", ["exec", "wrangler", "deploy"]]]) {
 	const { status } = spawnSync(command, args, { stdio: "inherit", env });
 	if (status !== 0) process.exit(status ?? 1);
 }

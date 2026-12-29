@@ -2,17 +2,18 @@
   "name": "mailflare",
   "version": "0.5.7",
   "private": true,
+  "packageManager": "pnpm@11.28.8",
   "scripts": {
-    "dev": "npm run db:bundle && vp dev --port 3000",
-    "build": "npm run db:bundle && vp build",
-    "build:next": "npm run db:bundle && MAILFLARE_RUNTIME=node next build",
+    "dev": "pnpm run db:bundle && vp dev --port 3000",
+    "build": "pnpm run db:bundle && vp build",
+    "build:next": "pnpm run db:bundle && MAILFLARE_RUNTIME=node next build",
     "start": "vp preview --port 3000",
     "lint": "vp lint .",
-    "deploy": "npm run build && npm run deploy:worker",
+    "deploy": "pnpm run build && pnpm run deploy:worker",
     "deploy:worker": "wrangler deploy",
-    "deploy:local": "npm run deploy",
-    "upload": "npm run build && wrangler versions upload",
-    "preview": "npm run build && vp preview --port 3000",
+    "deploy:local": "pnpm run deploy",
+    "upload": "pnpm run build && wrangler versions upload",
+    "preview": "pnpm run build && vp preview --port 3000",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv ./cloudflare-env.d.ts",
     "push:keys": "node scripts/generate-vapid-keys.mjs",
     "db:bundle": "node scripts/generate-migration-bundle.mjs && node scripts/generate-docs-bundle.mjs",
@@ -25,10 +26,10 @@
     "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "migrate": "wrangler d1 migrations apply DB",
     "db:seed": "curl -X POST http://localhost:3000/api/seed",
-    "build:node": "npm run db:bundle && MAILFLARE_RUNTIME=node next build && node scripts/build-server.mjs",
-    "build:vercel": "npm run db:bundle && node scripts/build-vercel.mjs",
+    "build:node": "pnpm run db:bundle && MAILFLARE_RUNTIME=node next build && node scripts/build-server.mjs",
+    "build:vercel": "pnpm run db:bundle && node scripts/build-vercel.mjs",
     "start:node": "MAILFLARE_RUNTIME=node NODE_ENV=production node dist/server.mjs",
-    "dev:node": "npm run db:bundle && node scripts/build-server.mjs && MAILFLARE_RUNTIME=node node dist/server.mjs",
+    "dev:node": "pnpm run db:bundle && node scripts/build-server.mjs && MAILFLARE_RUNTIME=node node dist/server.mjs",
     "test:e2e": "playwright test"
   },
   "cloudflare": {
@@ -159,12 +160,6 @@
     "vite": "npm:@voidzero-dev/vite-plus-core@1.0.0",
     "vite-plus": "1.0.0",
     "wrangler": "^4.127.1"
-  },
-  "overrides": {
-    "@esbuild-kit/core-utils": {
-      "esbuild": "^0.25.4"
-    },
-    "vite": "npm:@voidzero-dev/vite-plus-core@1.0.0"
   },
   "type": "module",
   "optionalDependencies": {

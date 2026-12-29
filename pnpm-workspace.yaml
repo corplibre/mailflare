@@ -1,0 +1,12 @@
+# Same flat node_modules layout as npm had: the Docker image removes packages by
+# path, and code from upstream relies on hoisted dependencies.
+nodeLinker: hoisted
+overrides:
+  "@esbuild-kit/core-utils>esbuild": "^0.25.4"
+  vite: "npm:@voidzero-dev/vite-plus-core@1.0.0"
+allowBuilds:
+  "@parcel/watcher": true
+  better-sqlite3: true
+  core-js-pure: false
+  esbuild: true
+  workerd: true

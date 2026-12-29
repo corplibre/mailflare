@@ -28,10 +28,10 @@ delete config.ai;
 for (const binding of config.send_email ?? []) delete binding.remote;
 writeFileSync(built, JSON.stringify(config));
 
-const migrated = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "CONTROL", "--local", "-c", "wrangler.tenant.jsonc", "--persist-to", state], { encoding: "utf8", env: { ...process.env, CI: "1" } });
+const migrated = spawnSync("pnpm", ["exec", "wrangler", "d1", "migrations", "apply", "CONTROL", "--local", "-c", "wrangler.tenant.jsonc", "--persist-to", state], { encoding: "utf8", env: { ...process.env, CI: "1" } });
 assert.equal(migrated.status, 0, migrated.stderr);
 
-const server = spawn("npx", ["wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost", "--var", "HELD_DELAY_SECONDS:3", "--var", `OIDC_ISSUER:${idp.issuer}`, "--var", "OIDC_CLIENT_ID:platform-client", "--var", "OIDC_CLIENT_SECRET:platform-secret"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn("pnpm", ["exec", "wrangler", "dev", "-c", built, "--local", "--port", String(PORT), "--persist-to", state, "--var", `OPERATOR_TOKEN:${TOKEN}`, "--var", "OPERATOR_HOST:operator.localhost", "--var", "HELD_DELAY_SECONDS:3", "--var", `OIDC_ISSUER:${idp.issuer}`, "--var", "OIDC_CLIENT_ID:platform-client", "--var", "OIDC_CLIENT_SECRET:platform-secret"], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
 let log = "";
 server.stdout.on("data", (chunk) => { log += chunk; });
 server.stderr.on("data", (chunk) => { log += chunk; });

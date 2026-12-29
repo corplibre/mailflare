@@ -17,14 +17,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       # Lint, the type check and one test read the generated migration bundle.
-      - run: npm run db:bundle
-      - run: npm run lint
-      - run: npx tsc --noEmit
+      - run: pnpm run db:bundle
+      - run: pnpm run lint
+      - run: pnpm exec tsc --noEmit
       - run: node --test tests/*.test.mjs
-      - run: npm run build
+      - run: pnpm run build
