@@ -496,8 +496,15 @@ export function writeEvent(calendar: Component, current: JsEvent, next: JsEvent)
 			const target = applyPatch(instance(after, id), patch);
 			const have = existing ? readVevent(existing) : instance(after, id);
 			const keys = new Set(OVERRIDABLE.filter((key) => !same(have[key], target[key])));
-			const unknown = Object.keys(target).find((key) => !OVERRIDABLE.includes(key) && key !== "@type" && !IGNORED.has(key));
+			// A client names the organizer in an override of a meeting; only the series' own organizer is accepted.
+			const sameOrganizer = same(target.organizerCalendarAddress, after.organizerCalendarAddress);
+			const unknown = Object.keys(target).find((key) => !OVERRIDABLE.includes(key) && key !== "@type" && key !== "sequence" && !(key === "organizerCalendarAddress" && sameOrganizer) && !IGNORED.has(key));
 			if (unknown) throw invalid("recurrenceOverrides", `An occurrence cannot change ${unknown}`);
+			// It also sends the occurrence's sequence. It never ranks below the series.
+			if (target.sequence !== undefined && target.sequence !== null) {
+				target.sequence = Math.max(Number(target.sequence) || 0, Number(after.sequence) || 0);
+				if (!same(have.sequence, target.sequence)) keys.add("sequence");
+			}
 			if (!existing) for (const key of ["start", "duration", "timeZone", "showWithoutTime"]) keys.add(key);
 			writeVevent(base, target, keys);
 			events.push(base);

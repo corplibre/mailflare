@@ -523,3 +523,49 @@ test("an extra book limited to some logins is absent from every JMAP read of the
 	assert.notEqual(await state("alice"), had);
 	assert.deepEqual(await cards("alice"), []);
 });
+
+// What a JSCalendar client sends when one occurrence is changed: the occurrence's sequence, and for a
+// meeting its organizer, inside the override.
+const WEEKLY = { ...EVENT, recurrenceRule: { frequency: "weekly", count: 4 } };
+const SECOND = "2027-03-09T10:00:00";
+
+test("one occurrence is changed by a patch that carries the series' sequence", async (t) => {
+	const w = await world(t);
+	const made = await w.create("alice", "CalendarEvent", WEEKLY);
+	await w.update("alice", "CalendarEvent", made.id, { [`recurrenceOverrides/${SECOND}`]: { title: "Planning, second", sequence: 0 } });
+	let series = await w.get("alice", "CalendarEvent", made.id);
+	assert.equal(series.title, "Planning");
+	assert.equal(series.recurrenceOverrides[SECOND].title, "Planning, second");
+
+	// Every occurrence afterwards: the series and the override it already has both go one up.
+	await w.update("alice", "CalendarEvent", made.id, { title: "Planning v2", sequence: 1, [`recurrenceOverrides/${SECOND}/sequence`]: 1 });
+	series = await w.get("alice", "CalendarEvent", made.id);
+	assert.equal(series.title, "Planning v2");
+	assert.equal(series.sequence, 1);
+	assert.equal(series.recurrenceOverrides[SECOND].title, "Planning, second");
+});
+
+test("one occurrence of a meeting is changed with its organizer named; another organizer is refused", async (t) => {
+	const w = await world(t);
+	const made = await w.create("alice", "CalendarEvent", { ...WEEKLY, ...guests("bob@corp.test") });
+	const current = await w.get("alice", "CalendarEvent", made.id);
+	const patch = { title: "Planning, second", sequence: 0, organizerCalendarAddress: current.organizerCalendarAddress, participants: current.participants };
+	await w.update("alice", "CalendarEvent", made.id, { [`recurrenceOverrides/${SECOND}`]: patch }, { sendSchedulingMessages: true });
+	const series = await w.get("alice", "CalendarEvent", made.id);
+	assert.equal(series.recurrenceOverrides[SECOND].title, "Planning, second");
+	assert.ok(w.env.sent.some((m) => m.to === "bob@corp.test" && m.ics.includes("Planning\\, second")), "the guest is told");
+
+	const refused = await w.ok("alice", "CalendarEvent/set", { update: { [made.id]: { "recurrenceOverrides/2027-03-16T10:00:00": { title: "x", organizerCalendarAddress: "mailto:mallory@other.test" } } } });
+	assert.equal(refused.notUpdated[made.id].type, "invalidProperties");
+});
+
+test("a changed occurrence does not rank below a series that has moved on", async (t) => {
+	const w = await world(t);
+	const dav = await davClient(w, "alice");
+	const made = await w.create("alice", "CalendarEvent", WEEKLY);
+	await w.update("alice", "CalendarEvent", made.id, { sequence: 3 });
+	await w.update("alice", "CalendarEvent", made.id, { [`recurrenceOverrides/${SECOND}`]: { title: "Planning, second", sequence: 1 } });
+	const report = await dav("REPORT", `/dav/calendars/alice/default/`, `<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"/></C:filter></C:calendar-query>`, { Depth: "1", "Content-Type": "application/xml" });
+	const override = report.text.split("BEGIN:VEVENT").find((block) => block.includes("RECURRENCE-ID"));
+	assert.match(override, /SEQUENCE:3/);
+});
